@@ -1,0 +1,61 @@
+# Fictional demo data. These persons are not real.
+# Load it with:  cargo run -- --load examples/demo.ttl
+
+@prefix kg: <http://example.org/kg#> .
+@prefix person: <http://example.org/kg/person/> .
+@prefix wd: <http://www.wikidata.org/entity/> .
+@prefix place: <http://example.org/kg/place/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+# ----- Places (from Wikidata) -----
+
+wd:Q29 a kg:Place, kg:Country ; rdfs:label "Spain"@en, "España"@es .
+wd:Q419 a kg:Place, kg:Country ; rdfs:label "Peru"@en, "Perú"@es .
+wd:Q739 a kg:Place, kg:Country ; rdfs:label "Colombia"@en, "Colombia"@es .
+wd:Q1028 a kg:Place, kg:Country ; rdfs:label "Morocco"@en, "Marruecos"@es .
+wd:Q38 a kg:Place, kg:Country ; rdfs:label "Italy"@en, "Italia"@es .
+
+wd:Q2807 a kg:Place ; rdfs:label "Madrid"@en, "Madrid"@es ; kg:description "capital and largest city of Spain"@en ; kg:country wd:Q29 .
+wd:Q8717 a kg:Place ; rdfs:label "Seville"@en, "Sevilla"@es ; kg:description "city in Andalusia, Spain"@en ; kg:country wd:Q29 .
+wd:Q1492 a kg:Place ; rdfs:label "Barcelona"@en, "Barcelona"@es ; kg:description "city in Catalonia, Spain"@en ; kg:country wd:Q29 .
+wd:Q2868 a kg:Place ; rdfs:label "Lima"@en, "Lima"@es ; kg:description "capital city of Peru"@en ; kg:country wd:Q419 .
+wd:Q2841 a kg:Place ; rdfs:label "Bogotá"@en, "Bogotá"@es ; kg:description "capital city of Colombia"@en ; kg:country wd:Q739 .
+wd:Q7903 a kg:Place ; rdfs:label "Casablanca"@en, "Casablanca"@es ; kg:description "city in Morocco"@en ; kg:country wd:Q1028 .
+wd:Q220 a kg:Place ; rdfs:label "Rome"@en, "Roma"@es ; kg:description "capital city of Italy"@en ; kg:country wd:Q38 .
+
+# A place with no Wikidata link. A student gave it only as text.
+place:villarriba a kg:Place ; rdfs:label "Villarriba"@en .
+
+# ----- Students -----
+
+person:p1 a kg:Person, kg:Student ; kg:name "Ana" ; kg:bornIn wd:Q2807 ;
+    kg:hasParent person:p5, person:p6 ; kg:hasSibling person:p7 .
+person:p2 a kg:Person, kg:Student ; kg:name "Luis" ; kg:bornIn wd:Q2868 ;
+    kg:hasParent person:p10 .
+person:p3 a kg:Person, kg:Student ; kg:name "Sara" ; kg:bornIn wd:Q8717 ;
+    kg:hasParent person:p13 .
+# Omar did not want to give family data. This is fine.
+person:p4 a kg:Person, kg:Student ; kg:name "Omar" ; kg:bornIn wd:Q1492 .
+
+# ----- The family of Ana -----
+
+person:p5 a kg:Person ; kg:name "Juan" ; kg:gender "male" ; kg:bornIn wd:Q8717 ;
+    kg:hasParent person:p8, person:p9 ; kg:hasSibling person:p16 .
+person:p6 a kg:Person ; kg:name "Rosa" ; kg:gender "female" ; kg:bornIn wd:Q220 .
+person:p7 a kg:Person ; kg:name "Leo" ; kg:gender "male" ; kg:hasSibling person:p1 .
+person:p8 a kg:Person ; kg:name "Paco" ; kg:gender "male" ; kg:bornIn wd:Q8717 .
+person:p9 a kg:Person ; kg:name "Carmen" ; kg:gender "female" ; kg:bornIn place:villarriba .
+person:p16 a kg:Person ; kg:name "Marta" ; kg:gender "female" ; kg:hasSibling person:p5 .
+
+# ----- The family of Luis -----
+
+person:p10 a kg:Person ; kg:name "Elena" ; kg:gender "female" ; kg:bornIn wd:Q2868 ;
+    kg:hasParent person:p11, person:p12 .
+person:p11 a kg:Person ; kg:name "Jorge" ; kg:gender "male" ; kg:bornIn wd:Q2841 .
+person:p12 a kg:Person ; kg:gender "female" ; kg:bornIn wd:Q2868 .
+
+# ----- The family of Sara -----
+
+person:p13 a kg:Person ; kg:name "Karim" ; kg:gender "male" ; kg:bornIn wd:Q7903 ;
+    kg:hasParent person:p14 .
+person:p14 a kg:Person ; kg:name "Hassan" ; kg:gender "male" ; kg:bornIn wd:Q7903 .

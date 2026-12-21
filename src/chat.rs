@@ -1,0 +1,519 @@
+//! The chat engine.
+//!
+//! For each question, the engine does these steps:
+//!
+//! 1. The LLM writes a SPARQL query for the class graph.
+//! 2. The engine runs the query on the graph.
+//!    If the query fails, the LLM gets the error and tries one more time.
+//! 3. The engine gets facts from Wikidata about the places in the results.
+//! 4. If the query gives no results, the engine adds all the facts of the
+//!    class graph as text. This is a backup.
+//! 5. The LLM writes the answer. It uses the results, the Wikidata facts
+//!    and its own general knowledge.
+//!
+//! The engine keeps a `Trace` of each step. The web page shows it.
+
+use crate::error::Result;
+use crate::graph::{FamilyGraph, Table};
+use crate::llm::{Llm, Message};
+use crate::wikidata::{PlaceService, is_qid};
+use std::sync::Arc;
+
+/// The maximum number of earlier turns that we send to the LLM.
+pub const MAX_HISTORY: usize = 6;
+/// The maximum number of places that we look up in Wikidata for one answer.
+pub const MAX_WIKIDATA_PLACES: usize = 6;
+/// We send all the facts as a backup only if the text is not too long.
+pub const MAX_BACKUP_CHARS: usize = 12_000;
+
+/// The instructions for step 1: write a SPARQL query.
+pub const SPARQL_PROMPT: &str = r#"You write SPARQL queries for a Knowledge Graph about a class of students and their families.
+The questions can be in English or in Spanish.
+
+The prefixes kg:, rdfs:, wd:, person: are already declared. Do not write PREFIX lines.
+
+The data model:
+- ?p a kg:Person .            Every person.
+- ?p a kg:Student .           Only the students.
+- ?p kg:name ?firstName .     The first name (a text). It can be missing.
+- ?p kg:gender ?g .           The text "male" or "female".
+- ?p kg:hasParent ?parent .   A father or a mother.
+- ?p kg:hasSibling ?sibling . A brother or a sister.
+- ?p kg:bornIn ?place .       The birth place. Places are Wikidata items, like wd:Q2807.
+- ?place rdfs:label ?name .   The name of a place, in English (@en) and in Spanish (@es).
+- ?place kg:country ?country . The country of a place. The country also has rdfs:label.
+
+Useful patterns:
+- A grandparent: ?s kg:hasParent/kg:hasParent ?grandparent .
+- An uncle or an aunt: ?s kg:hasParent/kg:hasSibling ?uncle .
+- A child: ?child kg:hasParent ?p .
+- A place or its country: ?p kg:bornIn/kg:country? ?where .
+- Compare names with no case: FILTER(LCASE(STR(?name)) = "madrid")
+
+Rules:
+- Write exactly one SELECT query in a ```sparql code block.
+- Always select the names (kg:name, rdfs:label), not only the IRIs.
+- Also select the place IRIs (like ?place), because we use them to get facts from Wikidata.
+- Use DISTINCT.
+- Use OPTIONAL for data that can be missing.
+- If the question needs no data about the students or their families, write only the word NONE.
+
+Example 1.
+Question: Who was born in Madrid?
+```sparql
+SELECT DISTINCT ?person ?name ?isStudent WHERE {
+  ?person kg:bornIn ?place .
+  ?place rdfs:label ?placeName .
+  FILTER(LCASE(STR(?placeName)) = "madrid")
+  OPTIONAL { ?person kg:name ?name }
+  BIND(EXISTS { ?person a kg:Student } AS ?isStudent)
+}
+```
+
+Example 2.
+Question: ¿Qué estudiantes tienen un abuelo nacido en España?
+```sparql
+SELECT DISTINCT ?studentName ?grandfatherName ?place ?placeName WHERE {
+  ?student a kg:Student ; kg:name ?studentName ; kg:hasParent/kg:hasParent ?gf .
+  ?gf kg:gender "male" ; kg:bornIn ?place .
+  ?place kg:country? ?country .
+  ?country rdfs:label ?countryName .
+  FILTER(LCASE(STR(?countryName)) IN ("spain", "españa"))
+  OPTIONAL { ?gf kg:name ?grandfatherName }
+  OPTIONAL { ?place rdfs:label ?placeName FILTER(LANG(?placeName) = "en") }
+}
+```
+
+Example 3.
+Question: How many students were born in each country?
+```sparql
+SELECT ?countryName (COUNT(DISTINCT ?s) AS ?students) WHERE {
+  ?s a kg:Student ; kg:bornIn/kg:country? ?country .
+  ?country a kg:Country ; rdfs:label ?countryName .
+  FILTER(LANG(?countryName) = "en")
+} GROUP BY ?countryName ORDER BY DESC(?students)
+```
+
+Example 4.
+Question: Where were the mothers of the students born?
+```sparql
+SELECT DISTINCT ?studentName ?motherName ?place ?placeName WHERE {
+  ?s a kg:Student ; kg:name ?studentName ; kg:hasParent ?m .
+  ?m kg:gender "female" .
+  OPTIONAL { ?m kg:name ?motherName }
+  OPTIONAL { ?m kg:bornIn ?place . ?place rdfs:label ?placeName FILTER(LANG(?placeName) = "en") }
+}
+```
+
+Example 5.
+Question: What is the capital of France?
+NONE
+"#;
+
+/// The instructions for step 5: write the answer.
+pub const ANSWER_PROMPT: &str = r#"You are a friendly assistant in a classroom demo.
+The demo shows how a Knowledge Graph and a Large Language Model work together.
+You answer questions about a class of students and their families.
+
+You get some of these sources:
+- CLASS GRAPH: results of a SPARQL query on the class Knowledge Graph.
+- WIKIDATA: facts about places from Wikidata.
+- ALL CLASS FACTS: a backup list of all the facts in the class graph.
+
+Rules:
+- Answer in the same language as the question (English or Spanish).
+- Use simple and short sentences.
+- For facts about the students, use only the class sources. Do not invent students or relatives.
+- If the class sources do not have the answer, say that the class graph does not have this information.
+- You can add general knowledge, for example about a city. Then start that sentence with "General knowledge:" (or "Conocimiento general:" in Spanish).
+- Do not show internal identifiers like person:p3 or wd:Q29.
+"#;
+
+/// The record of the steps for one question.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Trace {
+    /// The SPARQL query that we ran (the last one, if there was a retry).
+    pub sparql: Option<String>,
+    /// The results of the query.
+    pub table: Option<Table>,
+    /// Errors from the query steps.
+    pub errors: Vec<String>,
+    /// The facts from Wikidata, one fact on each line.
+    pub wikidata: Vec<String>,
+    /// `true` if we sent all the class facts as a backup.
+    pub used_backup: bool,
+    /// The name of the LLM.
+    pub llm: String,
+}
+
+/// One question and its answer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Turn {
+    pub question: String,
+    pub answer: String,
+    pub trace: Trace,
+}
+
+/// Get the SPARQL query from the text of the LLM.
+/// Return `None` if the LLM wrote `NONE` or wrote no query.
+pub fn extract_sparql(text: &str) -> Option<String> {
+    // First, look for a code block.
+    if let Some(start) = text.find("```") {
+        let after = &text[start + 3..];
+        let body_start = after.find('\n').map(|i| i + 1).unwrap_or(0);
+        let body = &after[body_start..];
+        let end = body.find("```").unwrap_or(body.len());
+        let query = body[..end].trim();
+        if looks_like_query(query) {
+            return Some(query.to_string());
+        }
+    }
+    // Then, look for a query with no code block.
+    let upper = text.to_uppercase();
+    let start = ["PREFIX", "SELECT", "ASK"].iter().filter_map(|k| upper.find(k)).min()?;
+    let query = text[start..].trim();
+    looks_like_query(query).then(|| query.to_string())
+}
+
+fn looks_like_query(text: &str) -> bool {
+    let upper = text.to_uppercase();
+    (upper.contains("SELECT") || upper.contains("ASK")) && text.contains('{')
+}
+
+/// Find the Wikidata identifiers (like `wd:Q2807`) in a table.
+pub fn wikidata_ids(table: &Table) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for cell in table.rows.iter().flatten() {
+        if let Some(qid) = cell.strip_prefix("wd:").filter(|q| is_qid(q))
+            && !ids.iter().any(|i| i == qid)
+        {
+            ids.push(qid.to_string());
+        }
+    }
+    ids
+}
+
+/// The chat engine. See the module documentation.
+pub struct ChatEngine {
+    pub graph: FamilyGraph,
+    pub llm: Arc<dyn Llm>,
+    pub places: Arc<dyn PlaceService>,
+}
+
+impl ChatEngine {
+    pub fn new(graph: FamilyGraph, llm: Arc<dyn Llm>, places: Arc<dyn PlaceService>) -> Self {
+        ChatEngine { graph, llm, places }
+    }
+
+    /// Answer a question. `history` has the earlier turns of the conversation.
+    pub async fn ask(&self, history: &[Turn], question: &str) -> Result<Turn> {
+        let recent = &history[history.len().saturating_sub(MAX_HISTORY)..];
+        let mut trace = Trace {
+            llm: self.llm.name(),
+            ..Trace::default()
+        };
+
+        // Steps 1 and 2: write and run a SPARQL query.
+        self.query_step(recent, question, &mut trace).await?;
+
+        // Step 3: get facts from Wikidata.
+        if let Some(table) = &trace.table {
+            for qid in wikidata_ids(table).into_iter().take(MAX_WIKIDATA_PLACES) {
+                match self.places.place(&qid).await {
+                    Ok(place) => trace.wikidata.push(place_fact(&place)),
+                    Err(e) => {
+                        // Usually all calls fail for the same reason. One message is sufficient.
+                        trace.errors.push(format!("Wikidata {qid}: {e}"));
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Step 4: the backup.
+        let no_rows = trace.table.as_ref().is_none_or(|t| t.rows.is_empty());
+        let mut backup = String::new();
+        if no_rows {
+            let facts = self.graph.facts_text()?;
+            if !facts.is_empty() && facts.len() <= MAX_BACKUP_CHARS {
+                backup = facts;
+                trace.used_backup = true;
+            }
+        }
+
+        // Step 5: write the answer.
+        let mut messages = vec![Message::system(ANSWER_PROMPT)];
+        for turn in recent {
+            messages.push(Message::user(turn.question.clone()));
+            messages.push(Message::assistant(turn.answer.clone()));
+        }
+        messages.push(Message::user(answer_request(question, &trace, &backup)));
+        let answer = self.llm.chat(&messages).await?;
+        Ok(Turn {
+            question: question.to_string(),
+            answer: answer.trim().to_string(),
+            trace,
+        })
+    }
+
+    async fn query_step(&self, recent: &[Turn], question: &str, trace: &mut Trace) -> Result<()> {
+        let mut messages = vec![Message::system(SPARQL_PROMPT)];
+        // The earlier questions help with questions like "And their mothers?".
+        for turn in recent {
+            messages.push(Message::user(format!("Question: {}", turn.question)));
+            let earlier = match &turn.trace.sparql {
+                Some(q) => format!("```sparql\n{q}\n```"),
+                None => "NONE".to_string(),
+            };
+            messages.push(Message::assistant(earlier));
+        }
+        messages.push(Message::user(format!("Question: {question}")));
+
+        // We try two times. The second time, the LLM sees the error.
+        for _attempt in 0..2 {
+            let reply = self.llm.chat(&messages).await?;
+            let Some(query) = extract_sparql(&reply) else {
+                return Ok(());
+            };
+            trace.sparql = Some(query.clone());
+            match self.graph.query(&query) {
+                Ok(table) => {
+                    trace.table = Some(table);
+                    return Ok(());
+                }
+                Err(e) => {
+                    trace.errors.push(format!("SPARQL error: {e}"));
+                    messages.push(Message::assistant(reply));
+                    messages.push(Message::user(format!(
+                        "The query failed with this error:\n{e}\nWrite a correct query in a ```sparql code block."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One line of facts about a place from Wikidata.
+pub fn place_fact(place: &crate::wikidata::Place) -> String {
+    let mut fact = format!("wd:{} = {}", place.qid().unwrap_or("?"), place.label);
+    if let Some(es) = place.label_es.as_ref().filter(|es| **es != place.label) {
+        fact += &format!(" (Spanish: {es})");
+    }
+    if let Some(d) = &place.description {
+        fact += &format!(". Description: {d}");
+    }
+    if let Some(c) = &place.country {
+        fact += &format!(". Country: {}", c.label);
+    }
+    if let Some(p) = place.population {
+        fact += &format!(". Population: {p}");
+    }
+    fact + "."
+}
+
+/// The text with the question and all the sources for step 5.
+fn answer_request(question: &str, trace: &Trace, backup: &str) -> String {
+    let mut text = format!("QUESTION: {question}\n\n");
+    match (&trace.sparql, &trace.table) {
+        (Some(query), Some(table)) => {
+            text += &format!("CLASS GRAPH\nQuery:\n{query}\nResults:\n{}\n", table.to_markdown());
+        }
+        (Some(_), None) => text += "CLASS GRAPH\nThe query did not work.\n\n",
+        (None, _) => text += "CLASS GRAPH\nNo query. The question does not need class data.\n\n",
+    }
+    if !trace.wikidata.is_empty() {
+        text += &format!("WIKIDATA\n{}\n\n", trace.wikidata.join("\n"));
+    }
+    if !backup.is_empty() {
+        text += &format!("ALL CLASS FACTS\n{backup}\n");
+    }
+    text + "Now answer the QUESTION."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fakes::{FakeLlm, FakeWikidata, madrid};
+    use crate::relation::{Gender, Kind, Relation, Side};
+    use crate::wikidata::{Place, WD_ENTITY};
+
+    fn class_graph() -> FamilyGraph {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_student("Luis").unwrap();
+        g.set_birth_place(&ana, &madrid()).unwrap();
+        let paco = g
+            .add_relative(
+                &ana,
+                Relation::new(Kind::Grandparent(Side::Father), Gender::Male),
+                Some("Paco"),
+            )
+            .unwrap();
+        g.set_birth_place(&paco, &madrid()).unwrap();
+        g
+    }
+
+    fn engine(llm: Arc<FakeLlm>) -> ChatEngine {
+        ChatEngine::new(class_graph(), llm, Arc::new(FakeWikidata))
+    }
+
+    const GOOD_QUERY: &str = "```sparql\nSELECT ?name ?place WHERE { ?s kg:name ?name ; kg:bornIn ?place }\n```";
+
+    #[test]
+    fn we_extract_a_query_from_a_code_block() {
+        let text = "Here it is:\n```sparql\nSELECT ?x WHERE { ?x ?p ?o }\n```\nBye";
+        assert_eq!(extract_sparql(text).unwrap(), "SELECT ?x WHERE { ?x ?p ?o }");
+    }
+
+    #[test]
+    fn we_extract_a_query_with_no_code_block() {
+        let text = "The query is SELECT ?x WHERE { ?x ?p ?o }";
+        assert_eq!(extract_sparql(text).unwrap(), "SELECT ?x WHERE { ?x ?p ?o }");
+    }
+
+    #[test]
+    fn none_gives_no_query() {
+        assert_eq!(extract_sparql("NONE"), None);
+        assert_eq!(extract_sparql("I do not know."), None);
+    }
+
+    #[test]
+    fn we_find_wikidata_ids_once() {
+        let table = Table {
+            columns: vec!["a".into(), "b".into()],
+            rows: vec![vec!["wd:Q1".into(), "x".into()], vec!["wd:Q1".into(), "wd:Q22".into()]],
+        };
+        assert_eq!(wikidata_ids(&table), ["Q1", "Q22"]);
+    }
+
+    #[test]
+    fn a_place_fact_is_one_line() {
+        let place = Place {
+            iri: format!("{WD_ENTITY}Q90"),
+            label: "Paris".into(),
+            label_es: Some("París".into()),
+            population: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(place_fact(&place), "wd:Q90 = Paris (Spanish: París). Population: 2.");
+    }
+
+    #[tokio::test]
+    async fn when_wikidata_fails_we_report_it_one_time() {
+        let graph = FamilyGraph::in_memory().unwrap();
+        for (name, qid) in [("Ana", "Q90"), ("Luis", "Q220")] {
+            let id = graph.add_student(name).unwrap();
+            let place = Place {
+                iri: format!("{WD_ENTITY}{qid}"),
+                label: qid.into(),
+                ..Default::default()
+            };
+            graph.set_birth_place(&id, &place).unwrap();
+        }
+        let llm = FakeLlm::new(&[GOOD_QUERY, "Answer"]);
+        let engine = ChatEngine::new(graph, llm, Arc::new(FakeWikidata));
+        let turn = engine.ask(&[], "Who?").await.unwrap();
+        assert_eq!(turn.trace.table.as_ref().unwrap().rows.len(), 2);
+        assert_eq!(turn.trace.errors.len(), 1);
+        assert!(turn.trace.wikidata.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_answer_uses_the_graph_and_wikidata() {
+        let llm = FakeLlm::new(&[GOOD_QUERY, "Ana was born in Madrid."]);
+        let turn = engine(llm.clone()).ask(&[], "Who was born in Madrid?").await.unwrap();
+        assert_eq!(turn.answer, "Ana was born in Madrid.");
+        let rows = &turn.trace.table.as_ref().unwrap().rows;
+        assert!(rows.contains(&vec!["Ana".to_string(), "wd:Q2807".to_string()]));
+        // Two rows have Madrid. We ask Wikidata only one time.
+        assert_eq!(turn.trace.wikidata.len(), 1);
+        assert!(!turn.trace.used_backup);
+        let calls = llm.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0][0].content, SPARQL_PROMPT);
+        let request = calls[1].last().unwrap().content.clone();
+        assert!(request.contains("QUESTION: Who was born in Madrid?"));
+        assert!(request.contains("| Ana | wd:Q2807 |"));
+        assert!(request.contains("Description: capital of Spain. Country: Spain. Population: 3000000."));
+    }
+
+    /// The examples in the prompt teach the LLM. They must be correct.
+    #[test]
+    fn the_example_queries_in_the_prompt_work() {
+        let graph = class_graph();
+        let blocks: Vec<&str> = SPARQL_PROMPT.split("```sparql\n").skip(1).collect();
+        assert_eq!(blocks.len(), 4);
+        let mut row_counts = Vec::new();
+        for block in blocks {
+            let query = extract_sparql(&format!("```sparql\n{block}")).unwrap();
+            let table = graph.query(&query).unwrap_or_else(|e| panic!("{e}\n{query}"));
+            row_counts.push(table.rows.len());
+        }
+        // Madrid: Ana and Paco. Grandfather in Spain: Ana. Countries: Spain. Mothers: none.
+        assert_eq!(row_counts, [2, 1, 1, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_bad_query_gets_one_more_try() {
+        let llm = FakeLlm::new(&["```sparql\nSELECT ?x WHERE { ?x kg:nope }\n```", GOOD_QUERY, "Answer"]);
+        let turn = engine(llm.clone()).ask(&[], "Who?").await.unwrap();
+        assert_eq!(turn.trace.errors.len(), 1);
+        assert!(turn.trace.table.is_some());
+        let second_try = &llm.calls()[1];
+        assert!(second_try.last().unwrap().content.contains("The query failed"));
+    }
+
+    #[tokio::test]
+    async fn two_bad_queries_use_the_backup_facts() {
+        let bad = "```sparql\nSELECT ?x WHERE { ?x kg:nope }\n```";
+        let llm = FakeLlm::new(&[bad, bad, "Answer"]);
+        let turn = engine(llm.clone()).ask(&[], "Who?").await.unwrap();
+        assert_eq!(turn.trace.errors.len(), 2);
+        assert!(turn.trace.used_backup);
+        let request = llm.calls()[2].last().unwrap().content.clone();
+        assert!(request.contains("The query did not work."));
+        assert!(request.contains("ALL CLASS FACTS"));
+        assert!(request.contains("Grandfather (father side) of Ana: Paco"));
+    }
+
+    #[tokio::test]
+    async fn a_general_question_needs_no_query() {
+        let llm = FakeLlm::new(&["NONE", "Paris."]);
+        let turn = engine(llm.clone())
+            .ask(&[], "What is the capital of France?")
+            .await
+            .unwrap();
+        assert_eq!(turn.trace.sparql, None);
+        assert_eq!(turn.answer, "Paris.");
+        assert!(llm.calls()[1].last().unwrap().content.contains("No query."));
+    }
+
+    #[tokio::test]
+    async fn the_history_goes_to_the_llm() {
+        let earlier = Turn {
+            question: "Who was born in Madrid?".into(),
+            answer: "Ana.".into(),
+            trace: Trace {
+                sparql: Some("SELECT * WHERE { ?s ?p ?o }".into()),
+                ..Default::default()
+            },
+        };
+        let llm = FakeLlm::new(&[GOOD_QUERY, "Her grandfather is Paco."]);
+        engine(llm.clone())
+            .ask(&[earlier], "And her grandfather?")
+            .await
+            .unwrap();
+        let calls = llm.calls();
+        assert_eq!(calls[0][1].content, "Question: Who was born in Madrid?");
+        assert!(calls[0][2].content.contains("SELECT * WHERE"));
+        assert_eq!(calls[1][1].content, "Who was born in Madrid?");
+        assert_eq!(calls[1][2].content, "Ana.");
+    }
+
+    #[tokio::test]
+    async fn an_llm_error_is_an_error() {
+        let llm = FakeLlm::new(&[]);
+        assert!(engine(llm).ask(&[], "Who?").await.is_err());
+    }
+}

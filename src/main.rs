@@ -1,0 +1,48 @@
+//! Start the web server.
+//!
+//! Usage:
+//!   cargo run                              Start with the saved graph.
+//!   cargo run -- --load examples/demo.ttl  Add the data of a Turtle file, then start.
+
+use kgrag_demo::config::Config;
+use kgrag_demo::graph::FamilyGraph;
+use kgrag_demo::web::{App, router};
+use kgrag_demo::wikidata::{NoPlaces, PlaceService, WikidataClient};
+use std::sync::Arc;
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::from_env()?;
+    let graph = FamilyGraph::open(&config.data_file)?;
+
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--load") {
+        let file = args.get(i + 1).ok_or("--load needs a file name")?;
+        graph.load_turtle(&std::fs::read_to_string(file)?)?;
+        println!("Loaded {file}.");
+    }
+
+    let places: Arc<dyn PlaceService> = if config.wikidata {
+        Arc::new(WikidataClient::new())
+    } else {
+        Arc::new(NoPlaces)
+    };
+    let llm = config.llm.build();
+    println!("Data file: {}", config.data_file.display());
+    println!("LLM: {}", llm.name());
+    println!("Wikidata: {}", if config.wikidata { "on" } else { "off" });
+
+    let app = App::new(graph, llm, places, config.wikidata);
+    let address = format!("0.0.0.0:{}", config.port);
+    let listener = tokio::net::TcpListener::bind(&address).await?;
+    println!("Open http://localhost:{} in your browser.", config.port);
+    axum::serve(listener, router(app)).await?;
+    Ok(())
+}

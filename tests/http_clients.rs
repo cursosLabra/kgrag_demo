@@ -1,0 +1,93 @@
+//! Tests for the HTTP clients (Ollama, OpenAI-compatible, Wikidata).
+//! Each test starts a small fake server on this computer.
+//! Thus the tests do not need the Internet.
+
+use axum::Json;
+use axum::Router;
+use axum::extract::Query;
+use axum::http::HeaderMap;
+use axum::routing::{get, post};
+use kgrag_demo::llm::{Llm, Message, Ollama, OpenAiCompatible};
+use kgrag_demo::wikidata::{PlaceService, WikidataClient};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// Start a server with the router. Return its address, like `http://127.0.0.1:1234`.
+async fn serve(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn the_ollama_client_calls_api_chat() {
+    let router = Router::new().route(
+        "/api/chat",
+        post(|Json(body): Json<Value>| async move {
+            let question = body["messages"][0]["content"].as_str().unwrap().to_string();
+            Json(json!({"message": {"role": "assistant", "content": format!("echo: {question}")}}))
+        }),
+    );
+    let url = serve(router).await;
+    let llm = Ollama::new(&url, "llama3.2");
+    let answer = llm.chat(&[Message::user("hola")]).await.unwrap();
+    assert_eq!(answer, "echo: hola");
+}
+
+#[tokio::test]
+async fn the_ollama_client_tells_when_ollama_is_not_running() {
+    let llm = Ollama::new("http://127.0.0.1:1", "llama3.2");
+    let error = llm.chat(&[Message::user("hola")]).await.unwrap_err();
+    assert!(error.0.contains("Is Ollama running?"), "{error}");
+}
+
+#[tokio::test]
+async fn the_openai_client_sends_the_key() {
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let model = body["model"].as_str().unwrap_or("").to_string();
+            Json(json!({"choices": [{"message": {"role": "assistant", "content": format!("{auth} {model}")}}]}))
+        }),
+    );
+    let url = serve(router).await;
+    let llm = OpenAiCompatible::new(&format!("{url}/v1"), "small", Some("k123".into()));
+    let answer = llm.chat(&[Message::user("hi")]).await.unwrap();
+    assert_eq!(answer, "Bearer k123 small");
+}
+
+#[tokio::test]
+async fn the_wikidata_client_finds_a_place_and_its_country() {
+    let router = Router::new().route(
+        "/w/api.php",
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            match (q["action"].as_str(), q.get("ids").map(String::as_str)) {
+                ("wbsearchentities", _) => Json(json!({"search": [
+                    {"id": "Q2807", "label": "Madrid", "description": "capital of Spain"}
+                ]})),
+                ("wbgetentities", Some("Q2807")) => Json(json!({"entities": {"Q2807": {
+                    "labels": {"en": {"value": "Madrid"}},
+                    "claims": {"P17": [{"mainsnak": {"datavalue": {"value": {"id": "Q29"}}}}]}
+                }}})),
+                ("wbgetentities", Some("Q29")) => Json(json!({"entities": {"Q29": {
+                    "labels": {"en": {"value": "Spain"}, "es": {"value": "España"}}
+                }}})),
+                _ => Json(json!({})),
+            }
+        }),
+    );
+    let url = serve(router).await;
+    let client = WikidataClient::with_api(&format!("{url}/w/api.php"));
+    let found = client.search("Madrid").await.unwrap();
+    assert_eq!(found[0].qid, "Q2807");
+    let place = client.place("Q2807").await.unwrap();
+    assert_eq!(place.display_name(), "Madrid (Spain)");
+    assert_eq!(place.country.unwrap().label_es.as_deref(), Some("España"));
+    assert!(client.place("bad").await.is_err());
+}

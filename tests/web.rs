@@ -1,0 +1,190 @@
+//! Tests for the web pages. They use the fake LLM and the fake Wikidata.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use kgrag_demo::fakes::{FakeLlm, FakeWikidata};
+use kgrag_demo::graph::FamilyGraph;
+use kgrag_demo::web::{App, AppState, router};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+fn app(replies: &[&str]) -> (AppState, Router) {
+    let graph = FamilyGraph::in_memory().unwrap();
+    let state = App::new(graph, FakeLlm::new(replies), Arc::new(FakeWikidata), true);
+    (state.clone(), router(state))
+}
+
+async fn get(router: &Router, uri: &str) -> (StatusCode, String) {
+    let response = router
+        .clone()
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// Send a form. Return the status and the `Location` header.
+async fn post(router: &Router, uri: &str, form: &str) -> (StatusCode, String) {
+    let request = Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .map(|l| l.to_str().unwrap().to_string());
+    (response.status(), location.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn the_home_page_shows_the_status() {
+    let (_, router) = app(&[]);
+    let (status, html) = get(&router, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Students: <b>0</b>"));
+    assert!(html.contains("LLM: <b>fake</b>"));
+}
+
+#[tokio::test]
+async fn we_add_students_and_see_them() {
+    let (_, router) = app(&[]);
+    let (status, location) = post(&router, "/students", "names=Ana%0ALuis").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, "/students");
+    let (_, html) = get(&router, "/students").await;
+    assert!(html.contains(">Ana</a>"));
+    assert!(html.contains(">Luis</a>"));
+}
+
+#[tokio::test]
+async fn names_are_escaped() {
+    let (_, router) = app(&[]);
+    post(&router, "/students", "names=%3Cscript%3E").await;
+    let (_, html) = get(&router, "/students").await;
+    assert!(!html.contains("<script>"));
+    assert!(html.contains("&lt;script&gt;"));
+}
+
+#[tokio::test]
+async fn we_add_a_relative_on_the_student_page() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let (status, location) = post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=grandmother-mother-side&name=Lola",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, format!("/students/{ana}"));
+    let (_, html) = get(&router, &location).await;
+    assert!(html.contains("Grandmother (mother side)"));
+    assert!(html.contains(r#"value="Lola""#));
+    assert!(html.contains("<td>Mother</td>"));
+}
+
+#[tokio::test]
+async fn a_wrong_relation_or_student_is_an_error() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let (status, _) = post(&router, &format!("/students/{ana}/relatives"), "relation=cousin&name=X").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(&router, "/students/p999").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn we_find_a_birth_place_in_wikidata_and_save_it() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let (_, html) = get(&router, &format!("/people/{ana}/birthplace?back={ana}&q=madrid")).await;
+    assert!(html.contains(r#"value="Q2807""#));
+    assert!(html.contains("capital of Spain"));
+    let (status, _) = post(
+        &router,
+        &format!("/people/{ana}/birthplace"),
+        &format!("qid=Q2807&back={ana}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, html) = get(&router, "/students").await;
+    assert!(html.contains("Madrid (Spain)"));
+}
+
+#[tokio::test]
+async fn a_birth_place_can_be_only_text() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(&router, &format!("/people/{ana}/birthplace"), "local=Villarriba&back=").await;
+    assert_eq!(
+        state.graph.person(&ana).unwrap().birth_place.unwrap().label,
+        "Villarriba"
+    );
+    post(&router, &format!("/people/{ana}/birthplace/clear"), "back=").await;
+    assert_eq!(state.graph.person(&ana).unwrap().birth_place, None);
+}
+
+#[tokio::test]
+async fn we_remove_a_student() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let (_, location) = post(&router, &format!("/people/{ana}/delete"), "back=").await;
+    assert_eq!(location, "/students");
+    assert!(state.graph.students().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_student_name_cannot_be_empty() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let (status, _) = post(&router, &format!("/people/{ana}/name"), "name=&back=").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_chat_shows_the_answer_and_the_steps() {
+    let query = "```sparql\nSELECT ?name WHERE { ?s a kg:Student ; kg:name ?name }\n```";
+    let (state, router) = app(&[query, "The student is Ana."]);
+    state.graph.add_student("Ana").unwrap();
+    let (status, location) = post(&router, "/chat", "question=Who+is+in+the+class%3F").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, "/chat");
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("Who is in the class?"));
+    assert!(html.contains("The student is Ana."));
+    assert!(html.contains("How I found this"));
+    assert!(html.contains("kg:Student"));
+    post(&router, "/chat/reset", "").await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(!html.contains("The student is Ana."));
+}
+
+#[tokio::test]
+async fn a_chat_error_is_shown_once() {
+    let (_, router) = app(&[]);
+    post(&router, "/chat", "question=Hello").await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("The question failed"));
+    let (_, html) = get(&router, "/chat").await;
+    assert!(!html.contains("The question failed"));
+}
+
+#[tokio::test]
+async fn the_graph_page_runs_a_query_and_shows_turtle() {
+    let (state, router) = app(&[]);
+    state.graph.add_student("Ana").unwrap();
+    let (_, html) = get(&router, "/graph").await;
+    assert!(html.contains("kg:Student"));
+    let (_, html) = get(&router, "/graph?query=SELECT+%3Fn+WHERE+%7B+%3Fs+kg%3Aname+%3Fn+%7D").await;
+    assert!(html.contains("<td>Ana</td>"));
+    let (_, html) = get(&router, "/graph?query=NOT+SPARQL").await;
+    assert!(html.contains(r#"class="error""#));
+    let (status, turtle) = get(&router, "/graph.ttl").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(turtle.contains("@prefix kg:"));
+}

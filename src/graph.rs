@@ -1,0 +1,998 @@
+//! The Knowledge Graph of the students and their families.
+//!
+//! The graph is an Oxigraph store in memory.
+//! After each change, we save the graph to a Turtle file.
+//!
+//! The vocabulary is small:
+//!
+//! | Term            | Meaning                                  |
+//! |-----------------|------------------------------------------|
+//! | `kg:Person`     | A class for all persons.                 |
+//! | `kg:Student`    | A class for the students.                |
+//! | `kg:name`       | The first name of a person.              |
+//! | `kg:gender`     | `"male"` or `"female"`.                  |
+//! | `kg:hasParent`  | Links a person to a parent.              |
+//! | `kg:hasSibling` | Links a person to a brother or a sister. |
+//! | `kg:bornIn`     | Links a person to a place.               |
+//! | `kg:country`    | Links a place to its country.            |
+//! | `kg:description`| A short text about a place.              |
+//! | `rdfs:label`    | The name of a place, in `en` and `es`.   |
+
+use crate::error::{Error, Result};
+use crate::relation::{Gender, Kind, Relation, Side};
+use crate::wikidata::Place;
+use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
+use oxigraph::model::vocab::{rdf, rdfs};
+use oxigraph::model::{GraphNameRef, Literal, NamedNode, Quad, Term};
+use oxigraph::sparql::{QueryResults, SparqlEvaluator};
+use oxigraph::store::Store;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The namespace of our small vocabulary.
+pub const KG: &str = "http://example.org/kg#";
+/// The start of the IRIs of persons.
+pub const PERSON: &str = "http://example.org/kg/person/";
+
+/// The prefixes that all SPARQL queries can use without a declaration.
+pub const PREFIXES: [(&str, &str); 6] = [
+    ("kg", KG),
+    ("person", PERSON),
+    ("place", crate::wikidata::LOCAL_PLACE),
+    ("wd", crate::wikidata::WD_ENTITY),
+    ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
+    ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
+];
+
+/// The maximum number of rows that a query gives back.
+pub const MAX_ROWS: usize = 500;
+
+fn kg(name: &str) -> NamedNode {
+    NamedNode::new_unchecked(format!("{KG}{name}"))
+}
+
+/// A person in the graph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Person {
+    /// A short identifier, for example `p3`.
+    pub id: String,
+    /// The first name. It can be unknown.
+    pub name: Option<String>,
+    pub gender: Option<Gender>,
+    pub is_student: bool,
+    pub birth_place: Option<Place>,
+}
+
+impl Person {
+    /// The name, or a text that tells that we do not know the name.
+    pub fn display_name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| "(no name)".to_string())
+    }
+}
+
+/// A relative of a student.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relative {
+    pub relation: Relation,
+    pub person: Person,
+}
+
+/// The result of a SPARQL query, as a simple table of text.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Table {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    /// The table as Markdown text. We give this text to the LLM.
+    pub fn to_markdown(&self) -> String {
+        if self.rows.is_empty() {
+            return "(no results)".to_string();
+        }
+        let mut out = format!("| {} |\n", self.columns.join(" | "));
+        out += &format!("|{}\n", "---|".repeat(self.columns.len()));
+        for row in &self.rows {
+            out += &format!("| {} |\n", row.join(" | "));
+        }
+        out
+    }
+}
+
+/// Some numbers about the graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stats {
+    pub students: usize,
+    pub persons: usize,
+    pub places: usize,
+    pub triples: usize,
+}
+
+/// The family Knowledge Graph.
+/// It is cheap to clone. All clones use the same store.
+#[derive(Clone)]
+pub struct FamilyGraph {
+    store: Store,
+    file: Option<PathBuf>,
+    next_id: Arc<AtomicU64>,
+}
+
+impl FamilyGraph {
+    /// Make an empty graph that is only in memory.
+    pub fn in_memory() -> Result<Self> {
+        Ok(FamilyGraph {
+            store: Store::new()?,
+            file: None,
+            next_id: Arc::new(AtomicU64::new(1)),
+        })
+    }
+
+    /// Open the graph that is in a Turtle file.
+    /// If the file does not exist, the graph is empty.
+    /// All changes go to this file.
+    pub fn open(file: impl AsRef<Path>) -> Result<Self> {
+        let mut graph = Self::in_memory()?;
+        let file = file.as_ref().to_path_buf();
+        if file.exists() {
+            graph.load_turtle(&std::fs::read_to_string(&file)?)?;
+        }
+        graph.file = Some(file);
+        Ok(graph)
+    }
+
+    /// Add the triples of a Turtle text to the graph.
+    pub fn load_turtle(&self, turtle: &str) -> Result<()> {
+        self.store
+            .load_from_slice(RdfParser::from_format(RdfFormat::Turtle).without_named_graphs(), turtle)?;
+        let max = self
+            .subjects(&rdf::TYPE.into_owned(), &kg("Person").into())
+            .iter()
+            .filter_map(|p| person_id(p.as_str()))
+            .filter_map(|id| id[1..].parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        self.next_id.fetch_max(max + 1, Ordering::SeqCst);
+        self.save()
+    }
+
+    /// The full graph as Turtle text.
+    pub fn to_turtle(&self) -> Result<String> {
+        let mut serializer = RdfSerializer::from_format(RdfFormat::Turtle);
+        for (name, iri) in PREFIXES {
+            serializer = serializer
+                .with_prefix(name, iri)
+                .map_err(|e| Error::new(e.to_string()))?;
+        }
+        let bytes = self
+            .store
+            .dump_graph_to_writer(GraphNameRef::DefaultGraph, serializer, Vec::new())?;
+        String::from_utf8(bytes).map_err(|e| Error::new(e.to_string()))
+    }
+
+    fn save(&self) -> Result<()> {
+        let Some(file) = &self.file else { return Ok(()) };
+        if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Write to a new file first. Then replace the old file.
+        let temp = file.with_extension("tmp");
+        std::fs::write(&temp, self.to_turtle()?)?;
+        std::fs::rename(temp, file)?;
+        Ok(())
+    }
+
+    // ----- Small helpers for triples -----
+
+    fn add(&self, subject: &NamedNode, predicate: &NamedNode, object: impl Into<Term>) -> Result<()> {
+        let quad = Quad::new(subject.clone(), predicate.clone(), object, GraphNameRef::DefaultGraph);
+        self.store.insert(&quad)?;
+        Ok(())
+    }
+
+    fn remove_all(&self, subject: &NamedNode, predicate: &NamedNode) -> Result<()> {
+        let quads: Vec<Quad> = self
+            .store
+            .quads_for_pattern(
+                Some(subject.into()),
+                Some(predicate.into()),
+                None,
+                Some(GraphNameRef::DefaultGraph),
+            )
+            .collect::<std::result::Result<_, _>>()?;
+        for quad in quads {
+            self.store.remove(&quad)?;
+        }
+        Ok(())
+    }
+
+    fn objects(&self, subject: &NamedNode, predicate: &NamedNode) -> Vec<Term> {
+        self.store
+            .quads_for_pattern(
+                Some(subject.into()),
+                Some(predicate.into()),
+                None,
+                Some(GraphNameRef::DefaultGraph),
+            )
+            .filter_map(|q| q.ok())
+            .map(|q| q.object)
+            .collect()
+    }
+
+    fn subjects(&self, predicate: &NamedNode, object: &Term) -> Vec<NamedNode> {
+        self.store
+            .quads_for_pattern(
+                None,
+                Some(predicate.into()),
+                Some(object.into()),
+                Some(GraphNameRef::DefaultGraph),
+            )
+            .filter_map(|q| q.ok())
+            .filter_map(|q| match q.subject {
+                oxigraph::model::NamedOrBlankNode::NamedNode(n) => Some(n),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn linked_persons(&self, subject: &NamedNode, predicate: &NamedNode) -> Vec<NamedNode> {
+        self.objects(subject, predicate)
+            .into_iter()
+            .filter_map(|t| match t {
+                Term::NamedNode(n) => Some(n),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Find a text value. We prefer a value in `lang`, then a value with no language.
+    fn text(&self, subject: &NamedNode, predicate: &NamedNode, lang: Option<&str>) -> Option<String> {
+        let literals: Vec<Literal> = self
+            .objects(subject, predicate)
+            .into_iter()
+            .filter_map(|t| match t {
+                Term::Literal(l) => Some(l),
+                _ => None,
+            })
+            .collect();
+        literals
+            .iter()
+            .find(|l| l.language() == lang)
+            .or_else(|| {
+                if lang == Some("en") {
+                    literals.iter().find(|l| l.language().is_none())
+                } else {
+                    None
+                }
+            })
+            .map(|l| l.value().to_string())
+    }
+
+    // ----- Persons -----
+
+    fn new_person(&self, name: Option<&str>, gender: Option<Gender>) -> Result<NamedNode> {
+        let n = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let node = NamedNode::new_unchecked(format!("{PERSON}p{n}"));
+        self.add(&node, &rdf::TYPE.into_owned(), kg("Person"))?;
+        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            self.add(&node, &kg("name"), Literal::new_simple_literal(name))?;
+        }
+        if let Some(gender) = gender {
+            self.add(&node, &kg("gender"), Literal::new_simple_literal(gender.as_str()))?;
+        }
+        Ok(node)
+    }
+
+    /// Add a new student. We keep only the first name.
+    pub fn add_student(&self, name: &str) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::new("The name must not be empty."));
+        }
+        let node = self.new_person(Some(name), None)?;
+        self.add(&node, &rdf::TYPE.into_owned(), kg("Student"))?;
+        self.save()?;
+        Ok(person_id(node.as_str()).unwrap_or_default().to_string())
+    }
+
+    /// Add many students. Each line of the text is one first name.
+    pub fn add_students(&self, lines: &str) -> Result<usize> {
+        let names: Vec<&str> = lines.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        for name in &names {
+            self.add_student(name)?;
+        }
+        Ok(names.len())
+    }
+
+    /// All students, sorted by name.
+    pub fn students(&self) -> Result<Vec<Person>> {
+        let mut list: Vec<Person> = self
+            .subjects(&rdf::TYPE.into_owned(), &kg("Student").into())
+            .iter()
+            .filter_map(|node| self.read_person(node))
+            .collect();
+        list.sort_by_key(|p| (p.display_name().to_lowercase(), p.id.clone()));
+        Ok(list)
+    }
+
+    /// Find a person by the short identifier.
+    pub fn person(&self, id: &str) -> Option<Person> {
+        self.read_person(&person_node(id).ok()?)
+    }
+
+    fn read_person(&self, node: &NamedNode) -> Option<Person> {
+        let is_person = self
+            .objects(node, &rdf::TYPE.into_owned())
+            .contains(&kg("Person").into());
+        if !is_person {
+            return None;
+        }
+        let birth_place = self
+            .linked_persons(node, &kg("bornIn"))
+            .first()
+            .map(|p| self.read_place(p, true));
+        Some(Person {
+            id: person_id(node.as_str())?.to_string(),
+            name: self.text(node, &kg("name"), None),
+            gender: self.text(node, &kg("gender"), None).and_then(|g| Gender::parse(&g)),
+            is_student: self
+                .objects(node, &rdf::TYPE.into_owned())
+                .contains(&kg("Student").into()),
+            birth_place,
+        })
+    }
+
+    fn read_place(&self, node: &NamedNode, with_country: bool) -> Place {
+        let label = rdfs::LABEL.into_owned();
+        let country = if with_country {
+            self.linked_persons(node, &kg("country"))
+                .first()
+                .map(|c| Box::new(self.read_place(c, false)))
+        } else {
+            None
+        };
+        Place {
+            iri: node.as_str().to_string(),
+            label: self
+                .text(node, &label, Some("en"))
+                .unwrap_or_else(|| node.as_str().to_string()),
+            label_es: self.text(node, &label, Some("es")),
+            description: self.text(node, &kg("description"), Some("en")),
+            population: None,
+            country,
+        }
+    }
+
+    /// Add a relative to a student. The name is not necessary.
+    /// Return the identifier of the new person.
+    pub fn add_relative(&self, student_id: &str, relation: Relation, name: Option<&str>) -> Result<String> {
+        let student = self.student_node(student_id)?;
+        let has_parent = kg("hasParent");
+        let relative = self.new_person(name, Some(relation.gender))?;
+        match relation.kind {
+            Kind::Parent => self.add(&student, &has_parent, relative.clone())?,
+            Kind::Child => self.add(&relative, &has_parent, student)?,
+            Kind::Sibling => self.link_siblings(&student, &relative)?,
+            Kind::Grandparent(side) => {
+                let parent = self.parent_on_side(&student, side)?;
+                self.add(&parent, &has_parent, relative.clone())?;
+            }
+            Kind::ParentSibling(side) => {
+                let parent = self.parent_on_side(&student, side)?;
+                self.link_siblings(&parent, &relative)?;
+            }
+        }
+        self.save()?;
+        Ok(person_id(relative.as_str()).unwrap_or_default().to_string())
+    }
+
+    fn link_siblings(&self, a: &NamedNode, b: &NamedNode) -> Result<()> {
+        self.add(a, &kg("hasSibling"), b.clone())?;
+        self.add(b, &kg("hasSibling"), a.clone())
+    }
+
+    /// Find the father or the mother of a person.
+    /// If we do not know this parent, we add a parent with no name.
+    fn parent_on_side(&self, person: &NamedNode, side: Side) -> Result<NamedNode> {
+        let gender = side.parent_gender();
+        let known = self
+            .linked_persons(person, &kg("hasParent"))
+            .into_iter()
+            .find(|p| self.text(p, &kg("gender"), None).as_deref() == Some(gender.as_str()));
+        if let Some(parent) = known {
+            return Ok(parent);
+        }
+        let parent = self.new_person(None, Some(gender))?;
+        self.add(person, &kg("hasParent"), parent.clone())?;
+        Ok(parent)
+    }
+
+    fn student_node(&self, id: &str) -> Result<NamedNode> {
+        let node = person_node(id)?;
+        if !self
+            .objects(&node, &rdf::TYPE.into_owned())
+            .contains(&kg("Student").into())
+        {
+            return Err(Error::new(format!("There is no student with the identifier '{id}'.")));
+        }
+        Ok(node)
+    }
+
+    /// All the known relatives of a student, in the order of `Relation::all()`.
+    /// We skip persons with no gender, because we cannot name the relation.
+    pub fn relatives(&self, student_id: &str) -> Result<Vec<Relative>> {
+        let student = self.student_node(student_id)?;
+        let has_parent = kg("hasParent");
+        let has_sibling = kg("hasSibling");
+        let mut found: Vec<(Kind, NamedNode)> = Vec::new();
+        for parent in self.linked_persons(&student, &has_parent) {
+            found.push((Kind::Parent, parent.clone()));
+            let Some(gender) = self.text(&parent, &kg("gender"), None).and_then(|g| Gender::parse(&g)) else {
+                continue;
+            };
+            let side = Side::of_parent(gender);
+            for grandparent in self.linked_persons(&parent, &has_parent) {
+                found.push((Kind::Grandparent(side), grandparent));
+            }
+            for parent_sibling in self.linked_persons(&parent, &has_sibling) {
+                found.push((Kind::ParentSibling(side), parent_sibling));
+            }
+        }
+        for sibling in self.linked_persons(&student, &has_sibling) {
+            found.push((Kind::Sibling, sibling));
+        }
+        for child in self.subjects(&has_parent, &student.clone().into()) {
+            found.push((Kind::Child, child));
+        }
+        let order = Relation::all();
+        let mut relatives: Vec<Relative> = found
+            .into_iter()
+            .filter_map(|(kind, node)| {
+                let person = self.read_person(&node)?;
+                let relation = Relation::new(kind, person.gender?);
+                Some(Relative { relation, person })
+            })
+            .collect();
+        relatives.sort_by_key(|r| (order.iter().position(|o| *o == r.relation), r.person.id.clone()));
+        Ok(relatives)
+    }
+
+    /// Change the name of a person. An empty name removes the name.
+    pub fn set_name(&self, id: &str, name: &str) -> Result<()> {
+        let node = person_node(id)?;
+        self.remove_all(&node, &kg("name"))?;
+        if !name.trim().is_empty() {
+            self.add(&node, &kg("name"), Literal::new_simple_literal(name.trim()))?;
+        }
+        self.save()
+    }
+
+    /// Set the birth place of a person. We also store the data about the place.
+    pub fn set_birth_place(&self, id: &str, place: &Place) -> Result<()> {
+        let person = person_node(id)?;
+        if self.read_person(&person).is_none() {
+            return Err(Error::new(format!("There is no person with the identifier '{id}'.")));
+        }
+        let place_node = self.write_place(place)?;
+        self.remove_all(&person, &kg("bornIn"))?;
+        self.add(&person, &kg("bornIn"), place_node)?;
+        self.save()
+    }
+
+    /// Remove the birth place of a person.
+    pub fn clear_birth_place(&self, id: &str) -> Result<()> {
+        self.remove_all(&person_node(id)?, &kg("bornIn"))?;
+        self.save()
+    }
+
+    fn write_place(&self, place: &Place) -> Result<NamedNode> {
+        let node = NamedNode::new(&place.iri).map_err(|e| Error::new(e.to_string()))?;
+        let label = rdfs::LABEL.into_owned();
+        self.remove_all(&node, &label)?;
+        self.remove_all(&node, &kg("description"))?;
+        self.add(&node, &rdf::TYPE.into_owned(), kg("Place"))?;
+        self.add(&node, &label, lang_literal(&place.label, "en")?)?;
+        if let Some(es) = &place.label_es {
+            self.add(&node, &label, lang_literal(es, "es")?)?;
+        }
+        if let Some(description) = &place.description {
+            self.add(&node, &kg("description"), lang_literal(description, "en")?)?;
+        }
+        if let Some(country) = &place.country {
+            let country_node = self.write_place(country)?;
+            self.add(&country_node, &rdf::TYPE.into_owned(), kg("Country"))?;
+            self.remove_all(&node, &kg("country"))?;
+            if country_node != node {
+                self.add(&node, &kg("country"), country_node)?;
+            }
+        }
+        Ok(node)
+    }
+
+    /// Remove a person and all the links to this person.
+    /// After that, we also remove the relatives that have no more links.
+    /// If the person is a student, we remove all the family of the student.
+    pub fn remove_person(&self, id: &str) -> Result<()> {
+        let node = person_node(id)?;
+        let mut to_remove = vec![node.clone()];
+        if self.student_node(id).is_ok() {
+            to_remove.extend(
+                self.relatives(id)?
+                    .into_iter()
+                    .filter_map(|r| person_node(&r.person.id).ok()),
+            );
+        }
+        for node in to_remove {
+            self.remove_node(&node)?;
+        }
+        self.remove_lonely_relatives()?;
+        self.save()
+    }
+
+    fn remove_node(&self, node: &NamedNode) -> Result<()> {
+        let mut quads: Vec<Quad> = self
+            .store
+            .quads_for_pattern(Some(node.into()), None, None, Some(GraphNameRef::DefaultGraph))
+            .collect::<std::result::Result<_, _>>()?;
+        let as_object: Term = node.clone().into();
+        quads.extend(
+            self.store
+                .quads_for_pattern(None, None, Some((&as_object).into()), Some(GraphNameRef::DefaultGraph))
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+        );
+        for quad in quads {
+            self.store.remove(&quad)?;
+        }
+        Ok(())
+    }
+
+    /// A relative with no family links is not useful. We remove it.
+    fn remove_lonely_relatives(&self) -> Result<()> {
+        loop {
+            let family = [kg("hasParent"), kg("hasSibling")];
+            let lonely: Vec<NamedNode> = self
+                .subjects(&rdf::TYPE.into_owned(), &kg("Person").into())
+                .into_iter()
+                .filter(|p| !self.objects(p, &rdf::TYPE.into_owned()).contains(&kg("Student").into()))
+                .filter(|p| {
+                    family.iter().all(|link| {
+                        self.objects(p, link).is_empty() && self.subjects(link, &p.clone().into()).is_empty()
+                    })
+                })
+                .collect();
+            if lonely.is_empty() {
+                return Ok(());
+            }
+            for node in lonely {
+                self.remove_node(&node)?;
+            }
+        }
+    }
+
+    // ----- Queries -----
+
+    /// Run a SPARQL query (SELECT, ASK or CONSTRUCT). The query cannot change the graph.
+    /// The query can use the prefixes in `PREFIXES` with no declaration.
+    pub fn query(&self, sparql: &str) -> Result<Table> {
+        let mut evaluator = SparqlEvaluator::new();
+        for (name, iri) in PREFIXES {
+            evaluator = evaluator
+                .with_prefix(name, iri)
+                .map_err(|e| Error::new(e.to_string()))?;
+        }
+        let results = evaluator.parse_query(sparql)?.on_store(&self.store).execute()?;
+        let mut table = Table::default();
+        match results {
+            QueryResults::Solutions(solutions) => {
+                table.columns = solutions.variables().iter().map(|v| v.as_str().to_string()).collect();
+                for solution in solutions.take(MAX_ROWS) {
+                    let solution = solution?;
+                    let row = table
+                        .columns
+                        .iter()
+                        .map(|c| solution.get(c.as_str()).map(short_term).unwrap_or_default())
+                        .collect();
+                    table.rows.push(row);
+                }
+            }
+            QueryResults::Boolean(value) => {
+                table.columns = vec!["answer".to_string()];
+                table.rows.push(vec![value.to_string()]);
+            }
+            QueryResults::Graph(triples) => {
+                table.columns = vec!["subject".into(), "predicate".into(), "object".into()];
+                for triple in triples.take(MAX_ROWS) {
+                    let t = triple?;
+                    table.rows.push(vec![
+                        short_term(&t.subject.into()),
+                        short_term(&t.predicate.into()),
+                        short_term(&t.object),
+                    ]);
+                }
+            }
+        }
+        Ok(table)
+    }
+
+    /// All facts about the students as simple text, one fact on each line.
+    /// The chat uses this text when a SPARQL query does not work.
+    pub fn facts_text(&self) -> Result<String> {
+        let mut out = String::new();
+        for student in self.students()? {
+            out += &format!("Student {}\n", person_line(&student));
+            for relative in self.relatives(&student.id)? {
+                out += &format!(
+                    "  - {} of {}: {}\n",
+                    relative.relation,
+                    student.display_name(),
+                    person_line(&relative.person)
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// Some numbers about the graph.
+    pub fn stats(&self) -> Result<Stats> {
+        let count = |class: &str| self.subjects(&rdf::TYPE.into_owned(), &kg(class).into()).len();
+        Ok(Stats {
+            students: count("Student"),
+            persons: count("Person"),
+            places: count("Place"),
+            triples: self.store.len()?,
+        })
+    }
+}
+
+fn person_line(person: &Person) -> String {
+    let place = match &person.birth_place {
+        Some(place) => format!("born in {} [{}]", place.display_name(), shorten(&place.iri)),
+        None => "birth place unknown".to_string(),
+    };
+    format!("{} [person:{}]: {}", person.display_name(), person.id, place)
+}
+
+fn lang_literal(text: &str, lang: &str) -> Result<Literal> {
+    Literal::new_language_tagged_literal(text, lang).map_err(|e| Error::new(e.to_string()))
+}
+
+/// Get the short identifier (like `p3`) from a person IRI.
+pub fn person_id(iri: &str) -> Option<&str> {
+    iri.strip_prefix(PERSON).filter(|id| is_person_id(id))
+}
+
+/// A person identifier is `p` and then digits. This check keeps the IRIs safe.
+pub fn is_person_id(id: &str) -> bool {
+    id.len() > 1 && id.starts_with('p') && id[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+fn person_node(id: &str) -> Result<NamedNode> {
+    if !is_person_id(id) {
+        return Err(Error::new(format!("'{id}' is not a person identifier.")));
+    }
+    Ok(NamedNode::new_unchecked(format!("{PERSON}{id}")))
+}
+
+/// Write an IRI with a short prefix, for example `wd:Q29`.
+pub fn shorten(iri: &str) -> String {
+    for (name, base) in PREFIXES {
+        if let Some(rest) = iri.strip_prefix(base)
+            && !rest.is_empty()
+            && !rest.contains(['/', '#'])
+        {
+            return format!("{name}:{rest}");
+        }
+    }
+    iri.to_string()
+}
+
+fn short_term(term: &Term) -> String {
+    match term {
+        Term::NamedNode(n) => shorten(n.as_str()),
+        Term::BlankNode(b) => format!("_:{}", b.as_str()),
+        Term::Literal(l) => l.value().to_string(),
+        #[allow(unreachable_patterns)]
+        _ => term.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relation::{Gender::*, Kind::*};
+    use crate::wikidata::WD_ENTITY;
+
+    fn spain() -> Place {
+        Place {
+            iri: format!("{WD_ENTITY}Q29"),
+            label: "Spain".into(),
+            label_es: Some("España".into()),
+            ..Default::default()
+        }
+    }
+
+    fn madrid() -> Place {
+        Place {
+            iri: format!("{WD_ENTITY}Q2807"),
+            label: "Madrid".into(),
+            label_es: Some("Madrid".into()),
+            description: Some("capital of Spain".into()),
+            population: None,
+            country: Some(Box::new(spain())),
+        }
+    }
+
+    fn graph() -> FamilyGraph {
+        FamilyGraph::in_memory().unwrap()
+    }
+
+    #[test]
+    fn a_new_graph_has_no_students() {
+        assert!(graph().students().unwrap().is_empty());
+    }
+
+    #[test]
+    fn we_add_a_student_with_only_a_first_name() {
+        let g = graph();
+        let id = g.add_student("  Ana ").unwrap();
+        let students = g.students().unwrap();
+        assert_eq!(students.len(), 1);
+        assert_eq!(students[0].id, id);
+        assert_eq!(students[0].name.as_deref(), Some("Ana"));
+        assert!(students[0].is_student);
+        assert_eq!(students[0].birth_place, None);
+    }
+
+    #[test]
+    fn an_empty_name_is_an_error() {
+        assert!(graph().add_student("   ").is_err());
+    }
+
+    #[test]
+    fn we_add_many_students_from_lines_and_sort_them() {
+        let g = graph();
+        assert_eq!(g.add_students("Luis\n\n  ana\nBea\n").unwrap(), 3);
+        let names: Vec<String> = g.students().unwrap().iter().map(|s| s.display_name()).collect();
+        assert_eq!(names, ["ana", "Bea", "Luis"]);
+    }
+
+    #[test]
+    fn each_person_gets_a_new_identifier() {
+        let g = graph();
+        let a = g.add_student("Ana").unwrap();
+        let b = g.add_student("Ana").unwrap();
+        assert_ne!(a, b);
+        assert!(is_person_id(&a));
+    }
+
+    #[test]
+    fn we_add_parents_siblings_and_children() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Female), Some("Rosa"))
+            .unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        g.add_relative(&ana, Relation::new(Sibling, Male), Some("Leo")).unwrap();
+        g.add_relative(&ana, Relation::new(Child, Female), None).unwrap();
+        let list: Vec<(String, String)> = g
+            .relatives(&ana)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.relation.label(), r.person.display_name()))
+            .collect();
+        assert_eq!(
+            list,
+            [
+                ("Father".to_string(), "Juan".to_string()),
+                ("Mother".into(), "Rosa".into()),
+                ("Brother".into(), "Leo".into()),
+                ("Daughter".into(), "(no name)".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_grandparent_uses_the_known_parent() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        g.add_relative(&ana, Relation::new(Grandparent(Side::Father), Female), Some("Carmen"))
+            .unwrap();
+        let rows = g.query("SELECT ?g WHERE { ?s kg:name 'Ana' ; kg:hasParent ?p . ?p kg:name 'Juan' ; kg:hasParent ?gp . ?gp kg:name ?g }").unwrap();
+        assert_eq!(rows.rows, vec![vec!["Carmen".to_string()]]);
+    }
+
+    #[test]
+    fn a_grandparent_with_no_known_parent_makes_a_parent_with_no_name() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Grandparent(Side::Mother), Male), Some("Pedro"))
+            .unwrap();
+        g.add_relative(&ana, Relation::new(ParentSibling(Side::Mother), Female), Some("Eva"))
+            .unwrap();
+        let labels: Vec<String> = g
+            .relatives(&ana)
+            .unwrap()
+            .iter()
+            .map(|r| format!("{}={}", r.relation, r.person.display_name()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Mother=(no name)",
+                "Grandfather (mother side)=Pedro",
+                "Aunt (mother side)=Eva"
+            ]
+        );
+    }
+
+    #[test]
+    fn siblings_link_both_ways() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Sibling, Female), Some("Sara"))
+            .unwrap();
+        let t = g
+            .query("ASK { ?a kg:name 'Ana' . ?b kg:name 'Sara' . ?a kg:hasSibling ?b . ?b kg:hasSibling ?a }")
+            .unwrap();
+        assert_eq!(t.rows, vec![vec!["true".to_string()]]);
+    }
+
+    #[test]
+    fn a_relative_needs_a_real_student() {
+        let g = graph();
+        assert!(g.add_relative("p99", Relation::new(Parent, Male), None).is_err());
+        assert!(g.add_relative("bad id", Relation::new(Parent, Male), None).is_err());
+    }
+
+    #[test]
+    fn we_set_a_birth_place_with_its_country() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.set_birth_place(&ana, &madrid()).unwrap();
+        let place = g.person(&ana).unwrap().birth_place.unwrap();
+        assert_eq!(place.label, "Madrid");
+        assert_eq!(place.description.as_deref(), Some("capital of Spain"));
+        assert_eq!(place.country.as_ref().unwrap().label, "Spain");
+        assert_eq!(place.country.as_ref().unwrap().label_es.as_deref(), Some("España"));
+        assert_eq!(place.display_name(), "Madrid (Spain)");
+    }
+
+    #[test]
+    fn a_new_birth_place_replaces_the_old_one() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.set_birth_place(&ana, &madrid()).unwrap();
+        g.set_birth_place(&ana, &Place::local("Toledo")).unwrap();
+        assert_eq!(g.person(&ana).unwrap().birth_place.unwrap().label, "Toledo");
+        g.clear_birth_place(&ana).unwrap();
+        assert_eq!(g.person(&ana).unwrap().birth_place, None);
+    }
+
+    #[test]
+    fn sparql_finds_students_by_country() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_student("Luis").unwrap();
+        g.set_birth_place(&ana, &madrid()).unwrap();
+        let t = g
+            .query("SELECT ?name WHERE { ?s a kg:Student ; kg:name ?name ; kg:bornIn/kg:country wd:Q29 }")
+            .unwrap();
+        assert_eq!(t.columns, ["name"]);
+        assert_eq!(t.rows, vec![vec!["Ana".to_string()]]);
+    }
+
+    #[test]
+    fn a_query_cannot_change_the_graph() {
+        let g = graph();
+        assert!(g.query("INSERT DATA { kg:a kg:b kg:c }").is_err());
+    }
+
+    #[test]
+    fn iris_in_results_are_short() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.set_birth_place(&ana, &madrid()).unwrap();
+        let t = g.query("SELECT ?s ?place WHERE { ?s kg:bornIn ?place }").unwrap();
+        assert_eq!(t.rows, vec![vec![format!("person:{ana}"), "wd:Q2807".to_string()]]);
+    }
+
+    #[test]
+    fn removing_a_relative_also_removes_lonely_relatives() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        let father = g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        g.add_relative(&ana, Relation::new(Grandparent(Side::Father), Male), Some("Paco"))
+            .unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Female), Some("Rosa"))
+            .unwrap();
+        g.remove_person(&father).unwrap();
+        let names: Vec<String> = g
+            .relatives(&ana)
+            .unwrap()
+            .iter()
+            .map(|r| r.person.display_name())
+            .collect();
+        assert_eq!(names, ["Rosa"]);
+        assert_eq!(g.stats().unwrap().persons, 2);
+    }
+
+    #[test]
+    fn removing_a_student_removes_the_family() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_student("Luis").unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        g.add_relative(&ana, Relation::new(ParentSibling(Side::Father), Male), Some("Tom"))
+            .unwrap();
+        g.remove_person(&ana).unwrap();
+        assert_eq!(g.stats().unwrap().persons, 1);
+    }
+
+    #[test]
+    fn we_can_rename_a_person() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.set_name(&ana, "Anabel").unwrap();
+        assert_eq!(g.person(&ana).unwrap().display_name(), "Anabel");
+    }
+
+    #[test]
+    fn the_facts_text_tells_the_family() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.set_birth_place(&ana, &madrid()).unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Female), Some("Rosa"))
+            .unwrap();
+        let text = g.facts_text().unwrap();
+        assert!(
+            text.contains("Student Ana [person:p1]: born in Madrid (Spain) [wd:Q2807]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  - Mother of Ana: Rosa [person:p2]: birth place unknown"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_graph_is_saved_and_loaded_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("kgrag-test-{}", std::process::id()));
+        let file = dir.join("graph.ttl");
+        let _ = std::fs::remove_file(&file);
+        {
+            let g = FamilyGraph::open(&file).unwrap();
+            let ana = g.add_student("Ana").unwrap();
+            g.set_birth_place(&ana, &madrid()).unwrap();
+        }
+        let g = FamilyGraph::open(&file).unwrap();
+        let students = g.students().unwrap();
+        assert_eq!(
+            students[0].birth_place.as_ref().unwrap().display_name(),
+            "Madrid (Spain)"
+        );
+        // A new person must not take an old identifier.
+        let luis = g.add_student("Luis").unwrap();
+        assert_ne!(luis, students[0].id);
+        let turtle = std::fs::read_to_string(&file).unwrap();
+        assert!(turtle.contains("@prefix kg:"), "{turtle}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_table_becomes_markdown() {
+        let t = Table {
+            columns: vec!["a".into(), "b".into()],
+            rows: vec![vec!["1".into(), "2".into()]],
+        };
+        assert_eq!(t.to_markdown(), "| a | b |\n|---|---|\n| 1 | 2 |\n");
+        assert_eq!(Table::default().to_markdown(), "(no results)");
+    }
+
+    #[test]
+    fn short_iris_use_prefixes() {
+        assert_eq!(shorten("http://www.wikidata.org/entity/Q29"), "wd:Q29");
+        assert_eq!(shorten("http://example.org/kg#Student"), "kg:Student");
+        assert_eq!(shorten("http://other.org/x"), "http://other.org/x");
+    }
+}

@@ -1,0 +1,18 @@
+//! A small demo that combines a Knowledge Graph with LLMs.
+//!
+//! - `graph`: the family Knowledge Graph in Oxigraph.
+//! - `relation`: the family relations (father, aunt, ...).
+//! - `wikidata`: places and the link to Wikidata.
+//! - `llm`: the connection to the LLM (Ollama or an OpenAI-compatible API).
+//! - `chat`: the chat engine that joins the graph, Wikidata and the LLM.
+//! - `web`: the web pages.
+
+pub mod chat;
+pub mod config;
+pub mod error;
+pub mod fakes;
+pub mod graph;
+pub mod llm;
+pub mod relation;
+pub mod web;
+pub mod wikidata;
