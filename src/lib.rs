@@ -14,5 +14,6 @@ pub mod fakes;
 pub mod graph;
 pub mod llm;
 pub mod relation;
+pub mod viz;
 pub mod web;
 pub mod wikidata;

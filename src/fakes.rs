@@ -2,10 +2,11 @@
 //! They do not use the network. Thus the tests are fast and stable.
 
 use crate::error::{Error, Result};
-use crate::llm::{Llm, Message};
+use crate::llm::{Llm, Message, Reply};
 use crate::wikidata::{Candidate, Place, PlaceService, WD_ENTITY};
 use async_trait::async_trait;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A fake LLM. It gives the replies in order and keeps the messages it got.
@@ -30,12 +31,13 @@ impl FakeLlm {
 
 #[async_trait]
 impl Llm for FakeLlm {
-    async fn chat(&self, messages: &[Message]) -> Result<String> {
+    async fn chat(&self, messages: &[Message]) -> Result<Reply> {
         self.seen.lock().unwrap().push(messages.to_vec());
         self.replies
             .lock()
             .unwrap()
             .pop_front()
+            .map(Reply::text)
             .ok_or_else(|| Error::new("The fake LLM has no more replies."))
     }
 
@@ -67,7 +69,11 @@ pub fn madrid() -> Place {
 }
 
 /// A fake Wikidata that knows only Madrid and Spain.
-pub struct FakeWikidata;
+/// It counts the calls to `place`.
+#[derive(Default)]
+pub struct FakeWikidata {
+    pub place_calls: AtomicUsize,
+}
 
 #[async_trait]
 impl PlaceService for FakeWikidata {
@@ -84,6 +90,7 @@ impl PlaceService for FakeWikidata {
     }
 
     async fn place(&self, qid: &str) -> Result<Place> {
+        self.place_calls.fetch_add(1, Ordering::SeqCst);
         match qid {
             "Q2807" => Ok(madrid()),
             "Q29" => Ok(spain()),

@@ -34,6 +34,7 @@ The chat uses three sources:
 
 The chat page shows each step.
 Open "How I found this" below an answer.
+Open "Time" below an answer to see where the time goes.
 
 ## Quick start
 
@@ -69,6 +70,7 @@ These persons are not real.
 | `/`         | See the status: students, persons, places, LLM.              |
 | `/students` | Add students. Write one first name on each line.             |
 | `/students/{id}` | Add relatives. Set birth places. Remove data.           |
+| `/students/{id}/graph` | See the family graph of a student. rudof draws it. |
 | `/chat`     | Ask questions in English or Spanish.                         |
 | `/graph`    | Run SPARQL queries. See all the data as Turtle.              |
 
@@ -115,6 +117,8 @@ Set these environment variables before `cargo run`.
 | `KG_PORT`      | `3000`                     | The port of the web server.              |
 | `KG_DATA_FILE` | `data/graph.ttl`           | The file for the graph.                  |
 | `WIKIDATA`     | `on`                       | Set `off` if there is no Internet.       |
+| `LLM_THINK`    | (model default)            | `off` stops the "thinking" of models like Qwen3. Ollama only. |
+| `LLM_KEEP_ALIVE` | `30m`                    | How long Ollama keeps the model in memory. Ollama only. |
 
 The `openai` provider works with all servers that use the OpenAI chat API.
 For `openai`, the default address is `https://api.openai.com/v1`.
@@ -143,6 +147,89 @@ The demo has two protections:
 
 To add a new type of LLM, implement the `Llm` trait in `src/llm.rs`.
 The trait has only two functions.
+
+## Where the time goes
+
+Each answer has a "Time" line, for example `Time: 2.21 s (LLM: 2.20 s)`.
+Open it to see a table with one row for each step:
+
+| Step                               | What the time shows                          |
+|------------------------------------|----------------------------------------------|
+| LLM writes the SPARQL query        | The first LLM call.                          |
+| LLM corrects the SPARQL query      | Only if the first query failed.              |
+| Oxigraph runs the query            | Usually less than 10 ms.                     |
+| Wikidata gives facts about places  | Network calls. They run at the same time.    |
+| Graph gives all facts as text      | Only if the query gave no rows.              |
+| LLM writes the answer              | The second LLM call.                         |
+
+Tick "Show where the time goes" to open all the time tables.
+The browser remembers this choice.
+
+For each LLM call, the detail column shows the numbers from the server:
+
+- `load`: the time to load the model into memory. A high value means a cold start.
+- `prompt`: the tokens that the model reads, and the time to read them.
+- `output`: the tokens that the model writes, the time, and the speed in tokens per second.
+- `thinking`: the length of the hidden "thinking" text. Thinking makes the answer slow.
+
+Ollama sends all these numbers.
+OpenAI-compatible servers usually send only the token counts.
+
+Usually, almost all the time is in the two LLM calls.
+Oxigraph is fast.
+The demo keeps the Wikidata facts in a cache, so a second question about the same places is fast.
+
+How to make the chat faster:
+
+1. Use a smaller model, or a model on a GPU.
+2. If the model thinks, set `LLM_THINK=off`.
+3. Keep the model in memory. The default `LLM_KEEP_ALIVE=30m` does this. The first question after a start is always slower.
+4. Look at `output` tokens/s. Less than 10 tokens/s means that the computer is too slow for this model.
+
+## Fast open-weight models
+
+These models are open weight and are in the Ollama library.
+Speeds change much between computers.
+Use the "Time" table to compare them on your computer.
+
+| Model                | Size   | Notes                                                        |
+|----------------------|--------|--------------------------------------------------------------|
+| `qwen2.5-coder:3b`   | 3B     | Very fast. Good at code. Good first try for SPARQL.          |
+| `qwen2.5-coder:7b`   | 7B     | Better SPARQL. Needs about 6 GB of memory.                   |
+| `qwen3:4b`           | 4B     | Good English and Spanish. Use it with `LLM_THINK=off`.       |
+| `gemma3:4b`          | 4B     | Good in many languages.                                      |
+| `llama3.2:3b`        | 3B     | The default. Fast, but makes more SPARQL errors.             |
+| `qwen3:30b-a3b`      | 30B MoE | Uses only about 3B parameters for each token. Fast if you have about 20 GB of memory. |
+
+Example:
+
+```sh
+ollama pull qwen2.5-coder:7b
+LLM_MODEL=qwen2.5-coder:7b cargo run
+```
+
+## The family graph (rudof)
+
+On a student page, click "See the family graph (rudof)".
+The demo uses [rudof](https://rudof-project.github.io) for two things:
+
+1. rudof finds the neighbourhood of the student in the graph.
+2. rudof draws the neighbourhood as an interactive diagram.
+
+You can change these options:
+
+| Option   | Meaning                                                                 |
+|----------|-------------------------------------------------------------------------|
+| Depth    | The number of arcs from the student. Depth 3 shows the birth places of the grandparents. |
+| Drawing  | Cytoscape.js, D3 or JointJS. All three draw in the browser.             |
+| Details  | Also show the types, the genders, the descriptions and the Spanish names. |
+
+The neighbourhood has the outgoing arcs of the student, up to the depth.
+It also has the incoming `kg:hasParent` arcs, which give the children.
+The page also shows the triples of the neighbourhood as Turtle.
+
+The diagram gets its JavaScript library from the jsDelivr CDN.
+Thus the browser needs an Internet connection to show it.
 
 ## The data model
 
@@ -262,7 +349,8 @@ cargo test
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
 | `src/llm.rs`          | The `Llm` trait, the Ollama client, the OpenAI client. |
-| `src/chat.rs`         | The chat engine and the two prompts.                   |
+| `src/chat.rs`         | The chat engine, the two prompts and the step times.   |
+| `src/viz.rs`          | The family graph diagrams with rudof.                  |
 | `src/web/mod.rs`      | The web routes.                                        |
 | `src/web/html.rs`     | The HTML pages.                                        |
 | `src/config.rs`       | The settings from environment variables.               |

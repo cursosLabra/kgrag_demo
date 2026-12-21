@@ -12,7 +12,7 @@ use tower::ServiceExt;
 
 fn app(replies: &[&str]) -> (AppState, Router) {
     let graph = FamilyGraph::in_memory().unwrap();
-    let state = App::new(graph, FakeLlm::new(replies), Arc::new(FakeWikidata), true);
+    let state = App::new(graph, FakeLlm::new(replies), Arc::new(FakeWikidata::default()), true);
     (state.clone(), router(state))
 }
 
@@ -158,6 +158,9 @@ async fn the_chat_shows_the_answer_and_the_steps() {
     assert!(html.contains("Who is in the class?"));
     assert!(html.contains("The student is Ana."));
     assert!(html.contains("How I found this"));
+    assert!(html.contains("<summary>Time: "));
+    assert!(html.contains("LLM writes the SPARQL query"));
+    assert!(html.contains("Oxigraph runs the query"));
     assert!(html.contains("kg:Student"));
     post(&router, "/chat/reset", "").await;
     let (_, html) = get(&router, "/chat").await;
@@ -187,4 +190,28 @@ async fn the_graph_page_runs_a_query_and_shows_turtle() {
     let (status, turtle) = get(&router, "/graph.ttl").await;
     assert_eq!(status, StatusCode::OK);
     assert!(turtle.contains("@prefix kg:"));
+}
+
+#[tokio::test]
+async fn the_family_graph_page_uses_rudof() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    state
+        .graph
+        .add_relative(
+            &ana,
+            kgrag_demo::relation::Relation::from_key("father").unwrap(),
+            Some("Juan"),
+        )
+        .unwrap();
+    let (status, html) = get(&router, &format!("/students/{ana}/graph?depth=2&engine=d3")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Family graph of Ana"));
+    assert!(html.contains(&format!(r#"src="/students/{ana}/graph.html?depth=2&engine=d3""#)));
+    assert!(html.contains("&quot;Juan&quot;"));
+    let (status, diagram) = get(&router, &format!("/students/{ana}/graph.html?depth=2&engine=d3")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(diagram.contains("D3"));
+    let (status, _) = get(&router, "/students/p99/graph").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

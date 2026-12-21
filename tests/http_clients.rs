@@ -31,7 +31,7 @@ async fn the_ollama_client_calls_api_chat() {
     );
     let url = serve(router).await;
     let llm = Ollama::new(&url, "llama3.2");
-    let answer = llm.chat(&[Message::user("hola")]).await.unwrap();
+    let answer = llm.chat(&[Message::user("hola")]).await.unwrap().text;
     assert_eq!(answer, "echo: hola");
 }
 
@@ -58,7 +58,7 @@ async fn the_openai_client_sends_the_key() {
     );
     let url = serve(router).await;
     let llm = OpenAiCompatible::new(&format!("{url}/v1"), "small", Some("k123".into()));
-    let answer = llm.chat(&[Message::user("hi")]).await.unwrap();
+    let answer = llm.chat(&[Message::user("hi")]).await.unwrap().text;
     assert_eq!(answer, "Bearer k123 small");
 }
 

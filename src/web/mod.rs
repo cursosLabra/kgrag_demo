@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::graph::{FamilyGraph, is_person_id};
 use crate::llm::Llm;
 use crate::relation::Relation;
+use crate::viz::{self, Engine};
 use crate::wikidata::{Place, PlaceService};
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
@@ -52,6 +53,8 @@ pub fn router(state: AppState) -> Router {
         .route("/students", get(students).post(add_students))
         .route("/students/{id}", get(student))
         .route("/students/{id}/relatives", post(add_relative))
+        .route("/students/{id}/graph", get(neighbourhood_page))
+        .route("/students/{id}/graph.html", get(neighbourhood_diagram))
         .route("/people/{id}/name", post(set_name))
         .route("/people/{id}/delete", post(delete_person))
         .route("/people/{id}/birthplace", get(birth_place_page).post(set_birth_place))
@@ -232,6 +235,65 @@ async fn clear_birth_place(
 ) -> WebResult<Redirect> {
     app.graph.clear_birth_place(&id)?;
     Ok(back_to(&form.back))
+}
+
+#[derive(Deserialize)]
+struct NeighbourhoodQuery {
+    depth: Option<usize>,
+    #[serde(default)]
+    engine: String,
+    /// A checkbox. It is present only when it is on.
+    details: Option<String>,
+}
+
+impl NeighbourhoodQuery {
+    fn depth(&self) -> usize {
+        self.depth.unwrap_or(viz::DEFAULT_DEPTH).clamp(1, viz::MAX_DEPTH)
+    }
+}
+
+/// The neighbourhood of a student, as Turtle, made with rudof.
+fn neighbourhood_turtle(app: &App, id: &str, q: &NeighbourhoodQuery) -> WebResult<String> {
+    app.graph
+        .person(id)
+        .filter(|p| p.is_student)
+        .ok_or_else(|| not_found(id))?;
+    let iri = format!("{}{id}", crate::graph::PERSON);
+    Ok(viz::neighbourhood_turtle(
+        &app.graph.to_turtle()?,
+        &iri,
+        q.depth(),
+        q.details.is_some(),
+    )?)
+}
+
+async fn neighbourhood_page(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<NeighbourhoodQuery>,
+) -> WebResult<Html<String>> {
+    let started = std::time::Instant::now();
+    let turtle = neighbourhood_turtle(&app, &id, &q)?;
+    let ms = started.elapsed().as_millis() as u64;
+    let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
+    let engine = Engine::from_key(&q.engine);
+    Ok(Html(html::neighbourhood(
+        &person,
+        q.depth(),
+        engine,
+        q.details.is_some(),
+        &turtle,
+        ms,
+    )))
+}
+
+async fn neighbourhood_diagram(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<NeighbourhoodQuery>,
+) -> WebResult<Html<String>> {
+    let turtle = neighbourhood_turtle(&app, &id, &q)?;
+    Ok(Html(viz::diagram_html(&turtle, Engine::from_key(&q.engine))?))
 }
 
 async fn chat_page(State(app): State<AppState>) -> Html<String> {

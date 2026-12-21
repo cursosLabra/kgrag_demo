@@ -16,8 +16,11 @@
 use crate::error::Result;
 use crate::graph::{FamilyGraph, Table};
 use crate::llm::{Llm, Message};
-use crate::wikidata::{PlaceService, is_qid};
-use std::sync::Arc;
+use crate::wikidata::{Place, PlaceService, is_qid};
+use futures::future::join_all;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The maximum number of earlier turns that we send to the LLM.
 pub const MAX_HISTORY: usize = 6;
@@ -129,6 +132,17 @@ Rules:
 - Do not show internal identifiers like person:p3 or wd:Q29.
 "#;
 
+/// The time of one step.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Timing {
+    /// What the step did, for example "LLM writes the SPARQL query".
+    pub step: String,
+    /// The time of the step, in milliseconds.
+    pub ms: u64,
+    /// More data, for example the number of tokens.
+    pub detail: String,
+}
+
 /// The record of the steps for one question.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Trace {
@@ -144,6 +158,29 @@ pub struct Trace {
     pub used_backup: bool,
     /// The name of the LLM.
     pub llm: String,
+    /// The time of each step, in order.
+    pub timings: Vec<Timing>,
+    /// The time of all the steps, in milliseconds.
+    pub total_ms: u64,
+}
+
+impl Trace {
+    fn time(&mut self, step: &str, started: Instant, detail: impl Into<String>) {
+        self.timings.push(Timing {
+            step: step.to_string(),
+            ms: started.elapsed().as_millis() as u64,
+            detail: detail.into(),
+        });
+    }
+
+    /// The time of all the LLM calls, in milliseconds.
+    pub fn llm_ms(&self) -> u64 {
+        self.timings
+            .iter()
+            .filter(|t| t.step.starts_with("LLM"))
+            .map(|t| t.ms)
+            .sum()
+    }
 }
 
 /// One question and its answer.
@@ -198,15 +235,23 @@ pub struct ChatEngine {
     pub graph: FamilyGraph,
     pub llm: Arc<dyn Llm>,
     pub places: Arc<dyn PlaceService>,
+    /// The places that we already got from Wikidata. Place facts change slowly.
+    cache: Mutex<HashMap<String, Place>>,
 }
 
 impl ChatEngine {
     pub fn new(graph: FamilyGraph, llm: Arc<dyn Llm>, places: Arc<dyn PlaceService>) -> Self {
-        ChatEngine { graph, llm, places }
+        ChatEngine {
+            graph,
+            llm,
+            places,
+            cache: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Answer a question. `history` has the earlier turns of the conversation.
     pub async fn ask(&self, history: &[Turn], question: &str) -> Result<Turn> {
+        let started = Instant::now();
         let recent = &history[history.len().saturating_sub(MAX_HISTORY)..];
         let mut trace = Trace {
             llm: self.llm.name(),
@@ -217,25 +262,24 @@ impl ChatEngine {
         self.query_step(recent, question, &mut trace).await?;
 
         // Step 3: get facts from Wikidata.
-        if let Some(table) = &trace.table {
-            for qid in wikidata_ids(table).into_iter().take(MAX_WIKIDATA_PLACES) {
-                match self.places.place(&qid).await {
-                    Ok(place) => trace.wikidata.push(place_fact(&place)),
-                    Err(e) => {
-                        // Usually all calls fail for the same reason. One message is sufficient.
-                        trace.errors.push(format!("Wikidata {qid}: {e}"));
-                        break;
-                    }
-                }
-            }
+        let ids = trace.table.as_ref().map(wikidata_ids).unwrap_or_default();
+        if !ids.is_empty() {
+            self.wikidata_step(&ids[..ids.len().min(MAX_WIKIDATA_PLACES)], &mut trace)
+                .await;
         }
 
         // Step 4: the backup.
         let no_rows = trace.table.as_ref().is_none_or(|t| t.rows.is_empty());
         let mut backup = String::new();
         if no_rows {
+            let step_start = Instant::now();
             let facts = self.graph.facts_text()?;
             if !facts.is_empty() && facts.len() <= MAX_BACKUP_CHARS {
+                trace.time(
+                    "Graph gives all facts as text",
+                    step_start,
+                    format!("{} characters", facts.len()),
+                );
                 backup = facts;
                 trace.used_backup = true;
             }
@@ -248,10 +292,13 @@ impl ChatEngine {
             messages.push(Message::assistant(turn.answer.clone()));
         }
         messages.push(Message::user(answer_request(question, &trace, &backup)));
-        let answer = self.llm.chat(&messages).await?;
+        let step_start = Instant::now();
+        let reply = self.llm.chat(&messages).await?;
+        trace.time("LLM writes the answer", step_start, reply.usage.summary());
+        trace.total_ms = started.elapsed().as_millis() as u64;
         Ok(Turn {
             question: question.to_string(),
-            answer: answer.trim().to_string(),
+            answer: reply.text.trim().to_string(),
             trace,
         })
     }
@@ -270,20 +317,34 @@ impl ChatEngine {
         messages.push(Message::user(format!("Question: {question}")));
 
         // We try two times. The second time, the LLM sees the error.
-        for _attempt in 0..2 {
+        for attempt in 0..2 {
+            let step_start = Instant::now();
             let reply = self.llm.chat(&messages).await?;
-            let Some(query) = extract_sparql(&reply) else {
+            let step = if attempt == 0 {
+                "LLM writes the SPARQL query"
+            } else {
+                "LLM corrects the SPARQL query"
+            };
+            trace.time(step, step_start, reply.usage.summary());
+            let Some(query) = extract_sparql(&reply.text) else {
                 return Ok(());
             };
             trace.sparql = Some(query.clone());
+            let step_start = Instant::now();
             match self.graph.query(&query) {
                 Ok(table) => {
+                    trace.time(
+                        "Oxigraph runs the query",
+                        step_start,
+                        format!("{} rows", table.rows.len()),
+                    );
                     trace.table = Some(table);
                     return Ok(());
                 }
                 Err(e) => {
+                    trace.time("Oxigraph runs the query", step_start, "error");
                     trace.errors.push(format!("SPARQL error: {e}"));
-                    messages.push(Message::assistant(reply));
+                    messages.push(Message::assistant(reply.text));
                     messages.push(Message::user(format!(
                         "The query failed with this error:\n{e}\nWrite a correct query in a ```sparql code block."
                     )));
@@ -292,10 +353,58 @@ impl ChatEngine {
         }
         Ok(())
     }
+
+    /// Get the facts about the places. We use the cache first.
+    /// We ask Wikidata about all the other places at the same time.
+    async fn wikidata_step(&self, ids: &[String], trace: &mut Trace) {
+        let step_start = Instant::now();
+        let cached: HashMap<String, Place> = {
+            let cache = self.cache.lock().expect("the cache lock must work");
+            ids.iter()
+                .filter_map(|id| Some((id.clone(), cache.get(id)?.clone())))
+                .collect()
+        };
+        let missing: Vec<&String> = ids.iter().filter(|id| !cached.contains_key(*id)).collect();
+        let fetched = join_all(missing.iter().map(|id| self.places.place(id))).await;
+
+        let mut failed = 0;
+        {
+            let mut cache = self.cache.lock().expect("the cache lock must work");
+            for (id, result) in missing.iter().zip(fetched) {
+                match result {
+                    Ok(place) => {
+                        cache.insert((*id).clone(), place);
+                    }
+                    Err(e) => {
+                        // Usually all calls fail for the same reason. One message is sufficient.
+                        if failed == 0 {
+                            trace.errors.push(format!("Wikidata {id}: {e}"));
+                        }
+                        failed += 1;
+                    }
+                }
+            }
+            for id in ids {
+                if let Some(place) = cache.get(id) {
+                    trace.wikidata.push(place_fact(place));
+                }
+            }
+        }
+        let mut detail = format!(
+            "{} places: {} from the cache, {} from Wikidata",
+            ids.len(),
+            cached.len(),
+            missing.len() - failed
+        );
+        if failed > 0 {
+            detail += &format!(", {failed} failed");
+        }
+        trace.time("Wikidata gives facts about places", step_start, detail);
+    }
 }
 
 /// One line of facts about a place from Wikidata.
-pub fn place_fact(place: &crate::wikidata::Place) -> String {
+pub fn place_fact(place: &Place) -> String {
     let mut fact = format!("wd:{} = {}", place.qid().unwrap_or("?"), place.label);
     if let Some(es) = place.label_es.as_ref().filter(|es| **es != place.label) {
         fact += &format!(" (Spanish: {es})");
@@ -355,7 +464,7 @@ mod tests {
     }
 
     fn engine(llm: Arc<FakeLlm>) -> ChatEngine {
-        ChatEngine::new(class_graph(), llm, Arc::new(FakeWikidata))
+        ChatEngine::new(class_graph(), llm, Arc::new(FakeWikidata::default()))
     }
 
     const GOOD_QUERY: &str = "```sparql\nSELECT ?name ?place WHERE { ?s kg:name ?name ; kg:bornIn ?place }\n```";
@@ -412,11 +521,49 @@ mod tests {
             graph.set_birth_place(&id, &place).unwrap();
         }
         let llm = FakeLlm::new(&[GOOD_QUERY, "Answer"]);
-        let engine = ChatEngine::new(graph, llm, Arc::new(FakeWikidata));
+        let engine = ChatEngine::new(graph, llm, Arc::new(FakeWikidata::default()));
         let turn = engine.ask(&[], "Who?").await.unwrap();
         assert_eq!(turn.trace.table.as_ref().unwrap().rows.len(), 2);
         assert_eq!(turn.trace.errors.len(), 1);
         assert!(turn.trace.wikidata.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_trace_has_the_time_of_each_step() {
+        let llm = FakeLlm::new(&[GOOD_QUERY, "Answer"]);
+        let turn = engine(llm).ask(&[], "Who?").await.unwrap();
+        let steps: Vec<&str> = turn.trace.timings.iter().map(|t| t.step.as_str()).collect();
+        assert_eq!(
+            steps,
+            [
+                "LLM writes the SPARQL query",
+                "Oxigraph runs the query",
+                "Wikidata gives facts about places",
+                "LLM writes the answer"
+            ]
+        );
+        assert_eq!(turn.trace.timings[1].detail, "2 rows");
+        assert_eq!(
+            turn.trace.timings[2].detail,
+            "1 places: 0 from the cache, 1 from Wikidata"
+        );
+        let sum: u64 = turn.trace.timings.iter().map(|t| t.ms).sum();
+        assert!(turn.trace.total_ms >= sum);
+    }
+
+    #[tokio::test]
+    async fn the_second_question_uses_the_wikidata_cache() {
+        let llm = FakeLlm::new(&[GOOD_QUERY, "Answer 1", GOOD_QUERY, "Answer 2"]);
+        let wikidata = Arc::new(FakeWikidata::default());
+        let engine = ChatEngine::new(class_graph(), llm, wikidata.clone());
+        engine.ask(&[], "Who?").await.unwrap();
+        let turn = engine.ask(&[], "Who again?").await.unwrap();
+        assert_eq!(wikidata.place_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(turn.trace.wikidata.len(), 1);
+        assert_eq!(
+            turn.trace.timings[2].detail,
+            "1 places: 1 from the cache, 0 from Wikidata"
+        );
     }
 
     #[tokio::test]

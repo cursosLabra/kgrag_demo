@@ -3,7 +3,9 @@
 
 use crate::chat::Turn;
 use crate::graph::{Person, Relative, Stats, Table};
+use crate::llm::seconds;
 use crate::relation::Relation;
+use crate::viz::Engine;
 use crate::wikidata::Candidate;
 
 /// Escape a text for HTML.
@@ -52,6 +54,10 @@ pre { background:var(--soft); padding:10px; border-radius:6px; overflow-x:auto; 
 .a { background:var(--card); border:1px solid var(--line); padding:10px 14px; border-radius:10px; max-width:90%; white-space:pre-wrap; }
 details { margin:4px 0 16px; } summary { cursor:pointer; color:var(--muted); }
 textarea { width:100%; }
+iframe.diagram { width:100%; height:70vh; min-height:360px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+td.num { white-space:nowrap; text-align:right; }
+td.barcell { width:30%; min-width:60px; }
+.bar { height:10px; background:var(--accent); border-radius:3px; min-width:2px; }
 td input { width:7.5em; }
 .examples button { margin:2px; }
 "#;
@@ -179,6 +185,7 @@ pub fn student(student: &Person, relatives: &[Relative]) -> String {
         &format!(
             r#"<p><a href="/students">&larr; All students</a></p>
 <h1>{name}</h1>
+<p><a href="/students/{id}/graph">See the family graph (rudof)</a></p>
 <div class="card"><p>Birth place: {place} <a href="/people/{id}/birthplace?back={id}">change</a></p>
 <form class="row" method="post" action="/people/{id}/name"><input type="hidden" name="back" value="{id}">
 <label>First name <input name="name" value="{name}" size="12"></label><button class="plain">Save</button></form></div>
@@ -196,6 +203,56 @@ pub fn student(student: &Person, relatives: &[Relative]) -> String {
 <input type="hidden" name="back" value=""><button class="danger">Remove this student and all the family data</button></form></div>"#,
             id = student.id,
             place = birth_place_text(student),
+        ),
+    )
+}
+
+/// The page with the neighbourhood graph of a student.
+/// rudof draws the diagram in the frame.
+pub fn neighbourhood(student: &Person, depth: usize, engine: Engine, details: bool, turtle: &str, ms: u64) -> String {
+    let id = &student.id;
+    let depths: String = (1..=crate::viz::MAX_DEPTH)
+        .map(|d| {
+            let selected = if d == depth { " selected" } else { "" };
+            format!(r#"<option value="{d}"{selected}>{d}</option>"#)
+        })
+        .collect();
+    let engines: String = Engine::all()
+        .iter()
+        .map(|e| {
+            let selected = if *e == engine { " selected" } else { "" };
+            format!(r#"<option value="{}"{selected}>{}</option>"#, e.key(), e.label())
+        })
+        .collect();
+    let checked = if details { " checked" } else { "" };
+    let mut query = format!("depth={depth}&engine={}", engine.key());
+    if details {
+        query += "&details=on";
+    }
+    let triples = turtle
+        .lines()
+        .filter(|l| l.ends_with(" .") && !l.starts_with('@'))
+        .count();
+    page(
+        &format!("Graph of {}", student.display_name()),
+        &format!(
+            r#"<p><a href="/students/{id}">&larr; Back to {name}</a></p>
+<h1>Family graph of {name}</h1>
+<div class="card">
+<form class="row" method="get" action="/students/{id}/graph">
+<label>Depth <select name="depth">{depths}</select></label>
+<label>Drawing <select name="engine">{engines}</select></label>
+<label><input type="checkbox" name="details"{checked}> Show details (types, genders, descriptions, Spanish names)</label>
+<button>Show</button></form>
+<p class="muted">Depth 1: parents, children, siblings and birth place. Depth 2: grandparents, uncles and aunts. Depth 3: their birth places.</p>
+<p class="muted">rudof found {triples} triples in {time}. You can move the nodes and zoom.</p>
+<iframe class="diagram" src="/students/{id}/graph.html?{query}" title="Family graph"></iframe>
+<p><a href="/students/{id}/graph.html?{query}" target="_blank">Open the diagram in a new tab</a></p>
+</div>
+<div class="card"><h2>The triples (Turtle)</h2><pre>{turtle}</pre></div>"#,
+            name = esc(&student.display_name()),
+            time = seconds(ms),
+            turtle = esc(turtle),
         ),
     )
 }
@@ -294,6 +351,7 @@ pub fn chat(turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
             esc(&turn.question),
             esc(&turn.answer)
         );
+        body += &times(turn);
         body += &trace(turn);
     }
     if turns.is_empty() {
@@ -316,6 +374,7 @@ pub fn chat(turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
         &format!(
             r#"<h1>Chat</h1>
 <p class="muted">Ask in English or Spanish. LLM: {llm}. Open "How I found this" to see the steps.</p>
+<p class="muted"><label><input type="checkbox" id="showTimes"> Show where the time goes</label></p>
 <div class="card">{body}</div>
 <div class="card">
 <form id="ask" method="post" action="/chat">
@@ -328,8 +387,18 @@ pub fn chat(turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
 function fill(b) {{ document.getElementById('question').value = b.textContent; document.getElementById('question').focus(); }}
 document.getElementById('ask').addEventListener('submit', function () {{
   document.getElementById('send').disabled = true;
-  document.getElementById('wait').textContent = 'Thinking... A local LLM can be slow.';
+  var start = Date.now(), wait = document.getElementById('wait');
+  var tick = function () {{ wait.textContent = 'Working... ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }};
+  tick(); setInterval(tick, 100);
 }});
+var showTimes = document.getElementById('showTimes');
+function applyTimes() {{
+  document.querySelectorAll('details.times').forEach(function (d) {{ d.open = showTimes.checked; }});
+  try {{ localStorage.setItem('showTimes', showTimes.checked ? '1' : '0'); }} catch (e) {{}}
+}}
+try {{ showTimes.checked = localStorage.getItem('showTimes') === '1'; }} catch (e) {{}}
+showTimes.addEventListener('change', applyTimes);
+applyTimes();
 document.getElementById('question').addEventListener('keydown', function (e) {{
   if (e.key === 'Enter' && !e.shiftKey) {{ e.preventDefault(); document.getElementById('ask').requestSubmit(); }}
 }});
@@ -337,6 +406,28 @@ window.scrollTo(0, document.body.scrollHeight);
 </script>"#,
             llm = esc(llm_name),
         ),
+    )
+}
+
+/// The time of each step, with a bar for each step.
+fn times(turn: &Turn) -> String {
+    let t = &turn.trace;
+    let total = t.total_ms.max(1);
+    let mut rows = String::new();
+    for step in &t.timings {
+        let percent = (step.ms * 100 / total).min(100);
+        rows += &format!(
+            r#"<tr><td>{}</td><td class="num">{}</td><td class="barcell"><div class="bar" style="width:{percent}%"></div></td><td class="muted">{}</td></tr>"#,
+            esc(&step.step),
+            seconds(step.ms),
+            esc(&step.detail)
+        );
+    }
+    format!(
+        r#"<details class="times"><summary>Time: {} (LLM: {})</summary><div class="scroll"><table>
+<tr><th>Step</th><th>Time</th><th></th><th>Detail</th></tr>{rows}</table></div></details>"#,
+        seconds(t.total_ms),
+        seconds(t.llm_ms())
     )
 }
 
