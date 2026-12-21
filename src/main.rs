@@ -40,6 +40,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("Wikidata: {}", if config.wikidata { "on" } else { "off" });
 
     let app = App::new(graph, llm, places, config.wikidata);
+    if config.warm_up {
+        // Load the model in the background. The server starts at once.
+        let warm = app.clone();
+        tokio::spawn(async move {
+            match warm.engine.warm_up().await {
+                Ok(text) => println!("{text}"),
+                Err(e) => println!("LLM warm-up failed: {e}"),
+            }
+        });
+    }
     let address = format!("0.0.0.0:{}", config.port);
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("Open http://localhost:{} in your browser.", config.port);

@@ -119,6 +119,7 @@ Set these environment variables before `cargo run`.
 | `WIKIDATA`     | `on`                       | Set `off` if there is no Internet.       |
 | `LLM_THINK`    | (model default)            | `off` stops the "thinking" of models like Qwen3. Ollama only. |
 | `LLM_KEEP_ALIVE` | `30m`                    | How long Ollama keeps the model in memory. Ollama only. |
+| `LLM_WARMUP`   | `on`                       | Load the model when the server starts. Ollama only. |
 
 The `openai` provider works with all servers that use the OpenAI chat API.
 For `openai`, the default address is `https://api.openai.com/v1`.
@@ -179,12 +180,80 @@ Usually, almost all the time is in the two LLM calls.
 Oxigraph is fast.
 The demo keeps the Wikidata facts in a cache, so a second question about the same places is fast.
 
-How to make the chat faster:
+## Make the chat faster
 
-1. Use a smaller model, or a model on a GPU.
-2. If the model thinks, set `LLM_THINK=off`.
-3. Keep the model in memory. The default `LLM_KEEP_ALIVE=30m` does this. The first question after a start is always slower.
-4. Look at `output` tokens/s. Less than 10 tokens/s means that the computer is too slow for this model.
+This is a real example on a computer with no GPU (`qwen2.5-coder:3b`):
+
+| Step                        | Time    | Detail                                          |
+|-----------------------------|---------|-------------------------------------------------|
+| LLM writes the SPARQL query | 24.61 s | load 4.65 s · prompt 926 tokens in 11.56 s · output 96 tokens in 8.38 s |
+| LLM writes the answer       | 14.75 s | prompt 858 tokens in 12.95 s · output 23 tokens in 1.73 s |
+
+How to read it:
+
+- **Prompt: about 75 tokens/s.** The model reads the prompt slowly. This is typical for a CPU. It is 24.5 s of the 39.7 s.
+- **Output: about 12 tokens/s.** Also typical for a CPU.
+- **Load: 4.65 s.** The model was not in memory.
+
+Do these steps, in this order.
+
+### 1. Let Ollama keep both prompts in its cache
+
+Ollama keeps the start of the last prompt in a cache.
+If the next prompt has the same start, Ollama does not read that part again.
+But the chat uses two different prompts, one after the other.
+With one cache slot, each prompt removes the other one from the cache.
+
+Give Ollama two slots. Start Ollama with this variable:
+
+```sh
+OLLAMA_NUM_PARALLEL=2 ollama serve
+```
+
+In Nushell:
+
+```nu
+with-env { OLLAMA_NUM_PARALLEL: "2" } { ollama serve }
+```
+
+Then, from the second question, the "prompt" time of the SPARQL step must be much shorter.
+Check it in the time table.
+Each slot uses more memory.
+
+### 2. Use the fast method
+
+On the chat page, set "Method" to **Fast: all facts as text (1 LLM call)**.
+
+- The LLM gets all the class facts as text, and writes the answer in one call.
+- There is no SPARQL query and no Wikidata call.
+- The facts are at the start of the prompt. Thus Ollama can keep them in its cache.
+- This works well for a class. For a very big graph, the SPARQL method is necessary.
+
+The SPARQL method is better to show how a Knowledge Graph and an LLM work together.
+The fast method is better for a fast conversation.
+You can compare the two methods with the time table.
+
+### 3. Warm up the model
+
+When the server starts, the demo loads the model and reads the two prompts.
+The model writes only one token.
+Then the first question does not wait for the load.
+The console shows `LLM warm-up done in ...`.
+Set `LLM_WARMUP=off` to stop this.
+
+### 4. Check the GPU
+
+Run `ollama ps` while the model works.
+The `PROCESSOR` column must show `GPU`.
+If it shows `100% CPU`, Ollama does not use a GPU.
+A GPU is usually 10 to 50 times faster than a CPU for the prompt.
+On a Mac with Apple Silicon, Ollama uses the GPU automatically.
+
+### 5. Other changes
+
+- Use a smaller model, for example `qwen2.5-coder:1.5b`. It is faster, but makes more SPARQL errors.
+- If the model thinks, set `LLM_THINK=off`.
+- Keep the model in memory. The default `LLM_KEEP_ALIVE=30m` does this.
 
 ## Fast open-weight models
 
@@ -218,18 +287,41 @@ The demo uses [rudof](https://rudof-project.github.io) for two things:
 
 You can change these options:
 
-| Option   | Meaning                                                                 |
-|----------|-------------------------------------------------------------------------|
-| Depth    | The number of arcs from the student. Depth 3 shows the birth places of the grandparents. |
-| Drawing  | Cytoscape.js, D3 or JointJS. All three draw in the browser.             |
-| Details  | Also show the types, the genders, the descriptions and the Spanish names. |
+| Option    | Meaning                                                                 |
+|-----------|-------------------------------------------------------------------------|
+| Depth     | The number of arcs from the student. Depth 3 shows the birth places of the grandparents. |
+| Drawing   | Cytoscape.js, D3 or JointJS draw in the browser. Graphviz makes a static SVG on the server. |
+| Layout    | Force, Layered, Circular or Radial.                                     |
+| Lines     | Straight, curved, spline, polyline or orthogonal.                       |
+| Direction | Top to bottom, or left to right. For the Force and Layered layouts.     |
+| Spacing   | The space between the nodes, in pixels (10 to 200).                     |
+| Physics   | D3 only. The other nodes move when you drag a node.                     |
+| Details   | Also show the types, the genders, the descriptions and the Spanish names. |
+
+The layouts:
+
+- **Force:** the nodes push each other. It needs no extra library.
+- **Layered:** the nodes are in rows. It shows the generations well.
+- **Circular:** the nodes are on circles.
+- **Radial:** the nodes are on rings around the student.
+
+The Layered, Circular and Radial layouts use Graphviz in the browser (WebAssembly).
+
+The "Graphviz (static SVG)" drawing needs the Graphviz `dot` program on the server:
+
+```sh
+sudo apt install graphviz     # Debian or Ubuntu
+brew install graphviz         # macOS
+```
+
+It does not need the Internet. Use it if the classroom has no Internet connection.
 
 The neighbourhood has the outgoing arcs of the student, up to the depth.
 It also has the incoming `kg:hasParent` arcs, which give the children.
 The page also shows the triples of the neighbourhood as Turtle.
 
-The diagram gets its JavaScript library from the jsDelivr CDN.
-Thus the browser needs an Internet connection to show it.
+The interactive diagrams get their JavaScript libraries from the jsDelivr CDN.
+Thus the browser needs an Internet connection to show them.
 
 ## The data model
 

@@ -207,11 +207,26 @@ async fn the_family_graph_page_uses_rudof() {
     let (status, html) = get(&router, &format!("/students/{ana}/graph?depth=2&engine=d3")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("Family graph of Ana"));
-    assert!(html.contains(&format!(r#"src="/students/{ana}/graph.html?depth=2&engine=d3""#)));
+    assert!(html.contains(&format!(
+        r#"src="/students/{ana}/graph.html?depth=2&engine=d3&layout=force"#
+    )));
     assert!(html.contains("&quot;Juan&quot;"));
     let (status, diagram) = get(&router, &format!("/students/{ana}/graph.html?depth=2&engine=d3")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(diagram.contains("D3"));
+    let (_, radial) = get(&router, &format!("/students/{ana}/graph.html?layout=radial")).await;
+    assert!(radial.contains("twopi"));
     let (status, _) = get(&router, "/students/p99/graph").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_chat_can_use_the_fast_method() {
+    let (state, router) = app(&["Ana."]);
+    state.graph.add_student("Ana").unwrap();
+    post(&router, "/chat", "question=Who%3F&mode=facts").await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("Ana."));
+    assert!(html.contains("Fast method"));
+    assert!(html.contains(r#"<option value="facts">"#));
 }

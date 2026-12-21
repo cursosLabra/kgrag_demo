@@ -165,6 +165,13 @@ fn ns_to_ms(value: &Value) -> Option<u64> {
 pub trait Llm: Send + Sync {
     /// Send the messages. Get the next message and the numbers about the call.
     async fn chat(&self, messages: &[Message]) -> Result<Reply>;
+
+    /// Load the model and read the prompt, but write almost nothing.
+    /// Then the next call with the same start of the prompt is faster.
+    /// The default does nothing. Only a local server (Ollama) needs it.
+    async fn warm_up(&self, _messages: &[Message]) -> Result<Usage> {
+        Ok(Usage::default())
+    }
     /// A short name for people, for example "ollama / llama3.2".
     fn name(&self) -> String;
 }
@@ -230,6 +237,25 @@ impl Ollama {
         body
     }
 
+    /// The JSON body for a warm-up call: the model writes only one token.
+    pub fn warm_up_body(&self, messages: &[Message]) -> Value {
+        let mut body = self.request_body(messages);
+        body["options"]["num_predict"] = json!(1);
+        body
+    }
+
+    async fn post(&self, body: &Value) -> Result<Reply> {
+        let url = format!("{}/api/chat", self.base_url);
+        let response = self.http.post(&url).json(body).send().await.map_err(|e| {
+            Error::new(format!(
+                "Cannot connect to Ollama at {}. Is Ollama running? ({e})",
+                self.base_url
+            ))
+        })?;
+        let json: Value = response.json().await?;
+        Self::parse_response(&json)
+    }
+
     /// Get the text and the numbers from the JSON answer of Ollama.
     pub fn parse_response(json: &Value) -> Result<Reply> {
         if let Some(error) = json["error"].as_str() {
@@ -255,21 +281,11 @@ impl Ollama {
 #[async_trait]
 impl Llm for Ollama {
     async fn chat(&self, messages: &[Message]) -> Result<Reply> {
-        let url = format!("{}/api/chat", self.base_url);
-        let response = self
-            .http
-            .post(&url)
-            .json(&self.request_body(messages))
-            .send()
-            .await
-            .map_err(|e| {
-                Error::new(format!(
-                    "Cannot connect to Ollama at {}. Is Ollama running? ({e})",
-                    self.base_url
-                ))
-            })?;
-        let json: Value = response.json().await?;
-        Self::parse_response(&json)
+        self.post(&self.request_body(messages)).await
+    }
+
+    async fn warm_up(&self, messages: &[Message]) -> Result<Usage> {
+        Ok(self.post(&self.warm_up_body(messages)).await?.usage)
     }
 
     fn name(&self) -> String {
@@ -536,6 +552,13 @@ mod tests {
         assert_eq!(split_thinking("<think>a b</think>\nAnswer"), ("Answer".to_string(), 3));
         assert_eq!(split_thinking("No thinking"), ("No thinking".to_string(), 0));
         assert_eq!(split_thinking("A <think>never closed"), ("A".to_string(), 12));
+    }
+
+    #[test]
+    fn a_warm_up_writes_only_one_token() {
+        let body = Ollama::new("http://x", "m").warm_up_body(&[Message::user("q")]);
+        assert_eq!(body["options"]["num_predict"], 1);
+        assert_eq!(body["options"]["temperature"], 0);
     }
 
     #[test]

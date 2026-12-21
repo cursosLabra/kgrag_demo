@@ -15,7 +15,7 @@
 
 use crate::error::Result;
 use crate::graph::{FamilyGraph, Table};
-use crate::llm::{Llm, Message};
+use crate::llm::{Llm, Message, seconds};
 use crate::wikidata::{Place, PlaceService, is_qid};
 use futures::future::join_all;
 use std::collections::HashMap;
@@ -28,6 +28,8 @@ pub const MAX_HISTORY: usize = 6;
 pub const MAX_WIKIDATA_PLACES: usize = 6;
 /// We send all the facts as a backup only if the text is not too long.
 pub const MAX_BACKUP_CHARS: usize = 12_000;
+/// In the fast mode, we send all the facts if the text is not too long.
+pub const MAX_FACTS_MODE_CHARS: usize = 24_000;
 
 /// The instructions for step 1: write a SPARQL query.
 pub const SPARQL_PROMPT: &str = r#"You write SPARQL queries for a Knowledge Graph about a class of students and their families.
@@ -50,7 +52,7 @@ Useful patterns:
 - A grandparent: ?s kg:hasParent/kg:hasParent ?grandparent .
 - An uncle or an aunt: ?s kg:hasParent/kg:hasSibling ?uncle .
 - A child: ?child kg:hasParent ?p .
-- A place or its country: ?p kg:bornIn/kg:country? ?where .
+- Born in a city or in a country: ?p kg:bornIn ?place . ?place kg:country? ?where . (see Example 1)
 - Compare names with no case: FILTER(LCASE(STR(?name)) = "madrid")
 
 Rules:
@@ -58,17 +60,20 @@ Rules:
 - Always select the names (kg:name, rdfs:label), not only the IRIs.
 - Also select the place IRIs (like ?place), because we use them to get facts from Wikidata.
 - Use DISTINCT.
+- Most places are cities. Their country is in kg:country. Thus, for a place name, always use the pattern of Example 1.
 - Use OPTIONAL for data that can be missing.
 - If the question needs no data about the students or their families, write only the word NONE.
 
-Example 1.
-Question: Who was born in Madrid?
+Example 1. This pattern works for a city and also for a country.
+Question: Who was born in Spain?
 ```sparql
-SELECT DISTINCT ?person ?name ?isStudent WHERE {
+SELECT DISTINCT ?person ?name ?isStudent ?place ?placeName WHERE {
   ?person kg:bornIn ?place .
-  ?place rdfs:label ?placeName .
-  FILTER(LCASE(STR(?placeName)) = "madrid")
+  ?place kg:country? ?where .
+  ?where rdfs:label ?whereName .
+  FILTER(LCASE(STR(?whereName)) IN ("spain", "españa"))
   OPTIONAL { ?person kg:name ?name }
+  OPTIONAL { ?place rdfs:label ?placeName FILTER(LANG(?placeName) = "en") }
   BIND(EXISTS { ?person a kg:Student } AS ?isStudent)
 }
 ```
@@ -132,6 +137,45 @@ Rules:
 - Do not show internal identifiers like person:p3 or wd:Q29.
 "#;
 
+/// How the chat finds the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Two LLM calls: the LLM writes a SPARQL query, then the LLM writes the answer.
+    /// It also uses Wikidata. It shows how a Knowledge Graph and an LLM work together.
+    #[default]
+    Sparql,
+    /// One LLM call: the LLM gets all the class facts as text. It is faster.
+    /// It does not use SPARQL or Wikidata.
+    Facts,
+}
+
+impl Mode {
+    pub fn all() -> [Mode; 2] {
+        [Mode::Sparql, Mode::Facts]
+    }
+
+    /// A short key for web forms.
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Sparql => "sparql",
+            Mode::Facts => "facts",
+        }
+    }
+
+    /// The name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Sparql => "Knowledge graph: SPARQL + Wikidata (2 LLM calls)",
+            Mode::Facts => "Fast: all facts as text (1 LLM call)",
+        }
+    }
+
+    /// Find the mode with this key. An unknown key gives the SPARQL mode.
+    pub fn from_key(key: &str) -> Mode {
+        Mode::all().into_iter().find(|m| m.key() == key).unwrap_or_default()
+    }
+}
+
 /// The time of one step.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Timing {
@@ -162,6 +206,8 @@ pub struct Trace {
     pub timings: Vec<Timing>,
     /// The time of all the steps, in milliseconds.
     pub total_ms: u64,
+    /// How the chat found the answer.
+    pub mode: Mode,
 }
 
 impl Trace {
@@ -249,8 +295,82 @@ impl ChatEngine {
         }
     }
 
-    /// Answer a question. `history` has the earlier turns of the conversation.
+    /// Answer a question with the SPARQL mode. `history` has the earlier turns of the conversation.
     pub async fn ask(&self, history: &[Turn], question: &str) -> Result<Turn> {
+        self.ask_with(history, question, Mode::Sparql).await
+    }
+
+    /// Answer a question with the given mode.
+    pub async fn ask_with(&self, history: &[Turn], question: &str, mode: Mode) -> Result<Turn> {
+        if mode == Mode::Facts {
+            let facts = self.graph.facts_text()?;
+            if facts.len() <= MAX_FACTS_MODE_CHARS {
+                return self.ask_with_facts(history, question, facts).await;
+            }
+            // There are too many facts for one prompt. We use the SPARQL mode.
+        }
+        self.ask_with_sparql(history, question).await
+    }
+
+    /// The fast mode: one LLM call with all the facts.
+    /// The facts are in the system message, at the start of the prompt.
+    /// Ollama keeps the start of the last prompt in a cache. Thus, for the next
+    /// question, the LLM reads only the new part. This is much faster.
+    async fn ask_with_facts(&self, history: &[Turn], question: &str, facts: String) -> Result<Turn> {
+        let started = Instant::now();
+        let recent = &history[history.len().saturating_sub(MAX_HISTORY)..];
+        let mut trace = Trace {
+            llm: self.llm.name(),
+            mode: Mode::Facts,
+            used_backup: true,
+            ..Trace::default()
+        };
+        trace.time(
+            "Graph gives all facts as text",
+            started,
+            format!("{} characters", facts.len()),
+        );
+        let mut messages = vec![Message::system(facts_system_prompt(&facts))];
+        for turn in recent {
+            messages.push(Message::user(turn.question.clone()));
+            messages.push(Message::assistant(turn.answer.clone()));
+        }
+        messages.push(Message::user(question));
+        let step_start = Instant::now();
+        let reply = self.llm.chat(&messages).await?;
+        trace.time("LLM writes the answer", step_start, reply.usage.summary());
+        trace.total_ms = started.elapsed().as_millis() as u64;
+        Ok(Turn {
+            question: question.to_string(),
+            answer: reply.text.trim().to_string(),
+            trace,
+        })
+    }
+
+    /// Load the model and read the start of the prompts before the first question.
+    /// Only Ollama does something. Return a text for the console.
+    pub async fn warm_up(&self) -> Result<String> {
+        let started = Instant::now();
+        let sparql = self
+            .llm
+            .warm_up(&[
+                Message::system(SPARQL_PROMPT),
+                Message::user("Question: Who is in the class?"),
+            ])
+            .await?;
+        let facts = self.graph.facts_text()?;
+        self.llm
+            .warm_up(&[Message::system(facts_system_prompt(&facts)), Message::user("Hello")])
+            .await?;
+        let load = sparql.load_ms.map(seconds).unwrap_or_else(|| "?".into());
+        Ok(format!(
+            "LLM warm-up done in {} (model load {load}).",
+            seconds(started.elapsed().as_millis() as u64)
+        ))
+    }
+
+    /// The SPARQL mode. See the module documentation.
+    async fn ask_with_sparql(&self, history: &[Turn], question: &str) -> Result<Turn> {
         let started = Instant::now();
         let recent = &history[history.len().saturating_sub(MAX_HISTORY)..];
         let mut trace = Trace {
@@ -421,6 +541,11 @@ pub fn place_fact(place: &Place) -> String {
     fact + "."
 }
 
+/// The system message of the fast mode: the answer rules and all the class facts.
+pub fn facts_system_prompt(facts: &str) -> String {
+    format!("{ANSWER_PROMPT}\nALL CLASS FACTS\n{facts}")
+}
+
 /// The text with the question and all the sources for step 5.
 fn answer_request(question: &str, trace: &Trace, backup: &str) -> String {
     let mut text = format!("QUESTION: {question}\n\n");
@@ -529,6 +654,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_fast_mode_uses_one_llm_call_with_all_the_facts() {
+        let llm = FakeLlm::new(&["Ana and Paco."]);
+        let wikidata = Arc::new(FakeWikidata::default());
+        let engine = ChatEngine::new(class_graph(), llm.clone(), wikidata.clone());
+        let turn = engine
+            .ask_with(&[], "Who was born in Madrid?", Mode::Facts)
+            .await
+            .unwrap();
+        assert_eq!(turn.answer, "Ana and Paco.");
+        assert_eq!(turn.trace.mode, Mode::Facts);
+        assert_eq!(turn.trace.sparql, None);
+        let calls = llm.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0][0].content.starts_with(ANSWER_PROMPT));
+        assert!(calls[0][0].content.contains("Grandfather (father side) of Ana: Paco"));
+        assert_eq!(calls[0].last().unwrap().content, "Who was born in Madrid?");
+        assert_eq!(wikidata.place_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let steps: Vec<&str> = turn.trace.timings.iter().map(|t| t.step.as_str()).collect();
+        assert_eq!(steps, ["Graph gives all facts as text", "LLM writes the answer"]);
+    }
+
+    #[tokio::test]
+    async fn the_fast_mode_keeps_the_start_of_the_prompt_the_same() {
+        let llm = FakeLlm::new(&["A1", "A2"]);
+        let engine = ChatEngine::new(class_graph(), llm.clone(), Arc::new(FakeWikidata::default()));
+        let first = engine.ask_with(&[], "Q1", Mode::Facts).await.unwrap();
+        engine.ask_with(&[first], "Q2", Mode::Facts).await.unwrap();
+        let calls = llm.calls();
+        // The same system message lets Ollama use its prompt cache.
+        assert_eq!(calls[0][0], calls[1][0]);
+        assert_eq!(calls[1][1].content, "Q1");
+        assert_eq!(calls[1][2].content, "A1");
+    }
+
+    #[test]
+    fn mode_keys_go_both_ways() {
+        for mode in Mode::all() {
+            assert_eq!(Mode::from_key(mode.key()), mode);
+        }
+        assert_eq!(Mode::from_key("x"), Mode::Sparql);
+    }
+
+    #[tokio::test]
     async fn the_trace_has_the_time_of_each_step() {
         let llm = FakeLlm::new(&[GOOD_QUERY, "Answer"]);
         let turn = engine(llm).ask(&[], "Who?").await.unwrap();
@@ -597,7 +765,7 @@ mod tests {
             let table = graph.query(&query).unwrap_or_else(|e| panic!("{e}\n{query}"));
             row_counts.push(table.rows.len());
         }
-        // Madrid: Ana and Paco. Grandfather in Spain: Ana. Countries: Spain. Mothers: none.
+        // Spain: Ana and Paco. Grandfather in Spain: Ana. Countries: Spain. Mothers: none.
         assert_eq!(row_counts, [2, 1, 1, 0]);
     }
 

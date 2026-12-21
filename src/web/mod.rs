@@ -2,12 +2,12 @@
 
 pub mod html;
 
-use crate::chat::{ChatEngine, Turn};
+use crate::chat::{ChatEngine, Mode, Turn};
 use crate::error::Error;
 use crate::graph::{FamilyGraph, is_person_id};
 use crate::llm::Llm;
 use crate::relation::Relation;
-use crate::viz::{self, Engine};
+use crate::viz::{self, DiagramOptions};
 use crate::wikidata::{Place, PlaceService};
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
@@ -15,6 +15,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -237,23 +238,29 @@ async fn clear_birth_place(
     Ok(back_to(&form.back))
 }
 
-#[derive(Deserialize)]
-struct NeighbourhoodQuery {
-    depth: Option<usize>,
-    #[serde(default)]
-    engine: String,
-    /// A checkbox. It is present only when it is on.
-    details: Option<String>,
+/// The options of the family graph page, from the URL query.
+struct GraphOptions {
+    depth: usize,
+    details: bool,
+    diagram: DiagramOptions,
 }
 
-impl NeighbourhoodQuery {
-    fn depth(&self) -> usize {
-        self.depth.unwrap_or(viz::DEFAULT_DEPTH).clamp(1, viz::MAX_DEPTH)
+impl GraphOptions {
+    fn from_query(q: &HashMap<String, String>) -> Self {
+        GraphOptions {
+            depth: q
+                .get("depth")
+                .and_then(|d| d.parse().ok())
+                .unwrap_or(viz::DEFAULT_DEPTH)
+                .clamp(1, viz::MAX_DEPTH),
+            details: q.contains_key("details"),
+            diagram: DiagramOptions::from_lookup(|key| q.get(key).cloned()),
+        }
     }
 }
 
 /// The neighbourhood of a student, as Turtle, made with rudof.
-fn neighbourhood_turtle(app: &App, id: &str, q: &NeighbourhoodQuery) -> WebResult<String> {
+fn neighbourhood_turtle(app: &App, id: &str, o: &GraphOptions) -> WebResult<String> {
     app.graph
         .person(id)
         .filter(|p| p.is_student)
@@ -262,38 +269,34 @@ fn neighbourhood_turtle(app: &App, id: &str, q: &NeighbourhoodQuery) -> WebResul
     Ok(viz::neighbourhood_turtle(
         &app.graph.to_turtle()?,
         &iri,
-        q.depth(),
-        q.details.is_some(),
+        o.depth,
+        o.details,
     )?)
 }
 
 async fn neighbourhood_page(
     State(app): State<AppState>,
     Path(id): Path<String>,
-    Query(q): Query<NeighbourhoodQuery>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> WebResult<Html<String>> {
+    let o = GraphOptions::from_query(&q);
     let started = std::time::Instant::now();
-    let turtle = neighbourhood_turtle(&app, &id, &q)?;
+    let turtle = neighbourhood_turtle(&app, &id, &o)?;
     let ms = started.elapsed().as_millis() as u64;
     let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
-    let engine = Engine::from_key(&q.engine);
     Ok(Html(html::neighbourhood(
-        &person,
-        q.depth(),
-        engine,
-        q.details.is_some(),
-        &turtle,
-        ms,
+        &person, o.depth, o.details, &o.diagram, &turtle, ms,
     )))
 }
 
 async fn neighbourhood_diagram(
     State(app): State<AppState>,
     Path(id): Path<String>,
-    Query(q): Query<NeighbourhoodQuery>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> WebResult<Html<String>> {
-    let turtle = neighbourhood_turtle(&app, &id, &q)?;
-    Ok(Html(viz::diagram_html(&turtle, Engine::from_key(&q.engine))?))
+    let o = GraphOptions::from_query(&q);
+    let turtle = neighbourhood_turtle(&app, &id, &o)?;
+    Ok(Html(viz::diagram_html(&turtle, &o.diagram)?))
 }
 
 async fn chat_page(State(app): State<AppState>) -> Html<String> {
@@ -305,6 +308,8 @@ async fn chat_page(State(app): State<AppState>) -> Html<String> {
 #[derive(Deserialize)]
 struct AskForm {
     question: String,
+    #[serde(default)]
+    mode: String,
 }
 
 async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect {
@@ -312,7 +317,8 @@ async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect
     if !question.is_empty() {
         // We do not keep the lock while the LLM works.
         let history = app.turns.lock().await.clone();
-        match app.engine.ask(&history, question).await {
+        let mode = Mode::from_key(&form.mode);
+        match app.engine.ask_with(&history, question, mode).await {
             Ok(turn) => app.turns.lock().await.push(turn),
             Err(e) => *app.chat_error.lock().await = Some(format!("The question failed: {e}")),
         }

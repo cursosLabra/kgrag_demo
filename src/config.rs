@@ -14,6 +14,8 @@ pub struct Config {
     pub data_file: PathBuf,
     /// `WIKIDATA`. Set it to `off` if there is no Internet connection.
     pub wikidata: bool,
+    /// `LLM_WARMUP`. Load the model when the server starts. Set it to `off` to stop this.
+    pub warm_up: bool,
     /// The LLM settings. See `LlmConfig::from_lookup`.
     pub llm: LlmConfig,
 }
@@ -28,11 +30,14 @@ impl Config {
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let port = get("KG_PORT").and_then(|p| p.trim().parse().ok()).unwrap_or(3000);
         let data_file = get("KG_DATA_FILE").unwrap_or_else(|| "data/graph.ttl".into()).into();
-        let wikidata = !matches!(get("WIKIDATA").as_deref().map(str::trim), Some("off" | "false" | "0"));
+        let off = |key: &str| matches!(get(key).as_deref().map(str::trim), Some("off" | "false" | "0"));
+        let wikidata = !off("WIKIDATA");
+        let warm_up = !off("LLM_WARMUP");
         Ok(Config {
             port,
             data_file,
             wikidata,
+            warm_up,
             llm: LlmConfig::from_lookup(&get)?,
         })
     }
@@ -48,6 +53,7 @@ mod tests {
         assert_eq!(config.port, 3000);
         assert_eq!(config.data_file, PathBuf::from("data/graph.ttl"));
         assert!(config.wikidata);
+        assert!(config.warm_up);
     }
 
     #[test]
@@ -56,11 +62,13 @@ mod tests {
             "KG_PORT" => Some("8080".into()),
             "KG_DATA_FILE" => Some("/tmp/x.ttl".into()),
             "WIKIDATA" => Some("off".into()),
+            "LLM_WARMUP" => Some("off".into()),
             _ => None,
         })
         .unwrap();
         assert_eq!(config.port, 8080);
         assert_eq!(config.data_file, PathBuf::from("/tmp/x.ttl"));
         assert!(!config.wikidata);
+        assert!(!config.warm_up);
     }
 }

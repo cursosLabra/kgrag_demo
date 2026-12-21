@@ -1,11 +1,11 @@
 //! The HTML pages. We write plain HTML with `format!`.
 //! Every text from a user goes through `esc` first.
 
-use crate::chat::Turn;
+use crate::chat::{Mode, Turn};
 use crate::graph::{Person, Relative, Stats, Table};
 use crate::llm::seconds;
 use crate::relation::Relation;
-use crate::viz::Engine;
+use crate::viz::{self, DiagramOptions, Engine};
 use crate::wikidata::Candidate;
 
 /// Escape a text for HTML.
@@ -209,23 +209,40 @@ pub fn student(student: &Person, relatives: &[Relative]) -> String {
 
 /// The page with the neighbourhood graph of a student.
 /// rudof draws the diagram in the frame.
-pub fn neighbourhood(student: &Person, depth: usize, engine: Engine, details: bool, turtle: &str, ms: u64) -> String {
+pub fn neighbourhood(
+    student: &Person,
+    depth: usize,
+    details: bool,
+    options: &DiagramOptions,
+    turtle: &str,
+    ms: u64,
+) -> String {
     let id = &student.id;
-    let depths: String = (1..=crate::viz::MAX_DEPTH)
-        .map(|d| {
-            let selected = if d == depth { " selected" } else { "" };
-            format!(r#"<option value="{d}"{selected}>{d}</option>"#)
-        })
+    let option = |value: &str, label: &str, selected: bool| {
+        let selected = if selected { " selected" } else { "" };
+        format!(r#"<option value="{}"{selected}>{}</option>"#, esc(value), esc(label))
+    };
+    let depths: String = (1..=viz::MAX_DEPTH)
+        .map(|d| option(&d.to_string(), &d.to_string(), d == depth))
         .collect();
     let engines: String = Engine::all()
         .iter()
-        .map(|e| {
-            let selected = if *e == engine { " selected" } else { "" };
-            format!(r#"<option value="{}"{selected}>{}</option>"#, e.key(), e.label())
-        })
+        .map(|e| option(e.key(), e.label(), *e == options.engine))
         .collect();
-    let checked = if details { " checked" } else { "" };
-    let mut query = format!("depth={depth}&engine={}", engine.key());
+    let layouts: String = viz::LAYOUTS
+        .iter()
+        .map(|l| option(&l.to_string(), viz::layout_label(*l), *l == options.layout))
+        .collect();
+    let mut edges = option("", "Default", options.edges.is_none());
+    for e in viz::EDGE_SHAPES {
+        let name = e.to_string();
+        edges += &option(&name, &name, Some(e) == options.edges);
+    }
+    let directions = option("top_to_bottom", "Top to bottom", !options.left_to_right)
+        + &option("left_to_right", "Left to right", options.left_to_right);
+    let spacing = options.spacing.map(|s| s.to_string()).unwrap_or_default();
+    let checked = |on: bool| if on { " checked" } else { "" };
+    let mut query = format!("depth={depth}&{}", options.to_query());
     if details {
         query += "&details=on";
     }
@@ -239,18 +256,38 @@ pub fn neighbourhood(student: &Person, depth: usize, engine: Engine, details: bo
             r#"<p><a href="/students/{id}">&larr; Back to {name}</a></p>
 <h1>Family graph of {name}</h1>
 <div class="card">
-<form class="row" method="get" action="/students/{id}/graph">
+<form method="get" action="/students/{id}/graph">
+<div class="row">
 <label>Depth <select name="depth">{depths}</select></label>
 <label>Drawing <select name="engine">{engines}</select></label>
-<label><input type="checkbox" name="details"{checked}> Show details (types, genders, descriptions, Spanish names)</label>
-<button>Show</button></form>
+<label>Layout <select name="layout">{layouts}</select></label>
+</div>
+<div class="row" style="margin-top:8px">
+<label>Lines <select name="edges">{edges}</select></label>
+<label>Direction <select name="direction">{directions}</select></label>
+<label>Spacing <input name="spacing" type="number" min="10" max="200" step="10" value="{spacing}" placeholder="40" style="width:6em"></label>
+</div>
+<div class="row" style="margin-top:8px">
+<input type="hidden" name="physics_set" value="1">
+<label><input type="checkbox" name="physics"{physics}> Physics (D3: other nodes move when you drag a node)</label>
+<label><input type="checkbox" name="details"{details_checked}> Show details (types, genders, descriptions, Spanish names)</label>
+<button>Show</button>
+</div></form>
 <p class="muted">Depth 1: parents, children, siblings and birth place. Depth 2: grandparents, uncles and aunts. Depth 3: their birth places.</p>
-<p class="muted">rudof found {triples} triples in {time}. You can move the nodes and zoom.</p>
+<p class="muted">The layouts Layered, Circular and Radial use Graphviz in the browser. Direction applies to Force and Layered.</p>
+<p class="muted">rudof found {triples} triples in {time}. {interaction}</p>
 <iframe class="diagram" src="/students/{id}/graph.html?{query}" title="Family graph"></iframe>
 <p><a href="/students/{id}/graph.html?{query}" target="_blank">Open the diagram in a new tab</a></p>
 </div>
 <div class="card"><h2>The triples (Turtle)</h2><pre>{turtle}</pre></div>"#,
             name = esc(&student.display_name()),
+            physics = checked(options.physics),
+            details_checked = checked(details),
+            interaction = if options.engine == Engine::GraphvizSvg {
+                "The picture is static. It needs Graphviz on the server, but no Internet."
+            } else {
+                "You can move the nodes and zoom."
+            },
             time = seconds(ms),
             turtle = esc(turtle),
         ),
@@ -379,6 +416,7 @@ pub fn chat(turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
 <div class="card">
 <form id="ask" method="post" action="/chat">
 <textarea name="question" id="question" rows="2" placeholder="Write a question" required></textarea>
+<p class="row"><label>Method <select name="mode" id="mode">{modes}</select></label></p>
 <p class="row"><button id="send">Send</button><span id="wait" class="muted"></span></p></form>
 <div class="examples muted">Examples: {examples}</div>
 <form method="post" action="/chat/reset"><p><button class="plain">New conversation</button></p></form>
@@ -397,6 +435,9 @@ function applyTimes() {{
   try {{ localStorage.setItem('showTimes', showTimes.checked ? '1' : '0'); }} catch (e) {{}}
 }}
 try {{ showTimes.checked = localStorage.getItem('showTimes') === '1'; }} catch (e) {{}}
+var mode = document.getElementById('mode');
+try {{ var saved = localStorage.getItem('mode'); if (saved) {{ mode.value = saved; }} }} catch (e) {{}}
+mode.addEventListener('change', function () {{ try {{ localStorage.setItem('mode', mode.value); }} catch (e) {{}} }});
 showTimes.addEventListener('change', applyTimes);
 applyTimes();
 document.getElementById('question').addEventListener('keydown', function (e) {{
@@ -405,6 +446,10 @@ document.getElementById('question').addEventListener('keydown', function (e) {{
 window.scrollTo(0, document.body.scrollHeight);
 </script>"#,
             llm = esc(llm_name),
+            modes = Mode::all()
+                .iter()
+                .map(|m| format!(r#"<option value="{}">{}</option>"#, m.key(), esc(m.label())))
+                .collect::<String>(),
         ),
     )
 }
@@ -434,6 +479,11 @@ fn times(turn: &Turn) -> String {
 fn trace(turn: &Turn) -> String {
     let t = &turn.trace;
     let mut out = String::from("<details><summary>How I found this</summary>");
+    if t.mode == Mode::Facts {
+        out += "<p>Fast method: the LLM got all the class facts as text. There was no SPARQL query and no Wikidata call.</p>";
+        out += &format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
+        return out;
+    }
     match &t.sparql {
         Some(q) => out += &format!("<p>1. The LLM wrote this SPARQL query:</p><pre>{}</pre>", esc(q)),
         None => out += "<p>1. The LLM decided that the question needs no class data.</p>",

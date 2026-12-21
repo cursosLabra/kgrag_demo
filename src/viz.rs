@@ -16,6 +16,7 @@ use rudof_lib::{Rudof, RudofConfig};
 use rudof_rdf::rdf_core::ArcDirection;
 use rudof_rdf::rdf_core::term::Object;
 use rudof_rdf::rdf_core::term::literal::ConcreteLiteral;
+use rudof_viz::{D3Config, Direction, EdgeShape, Layout, VizConfig};
 use std::collections::BTreeSet;
 use std::fmt::Display;
 
@@ -32,11 +33,14 @@ pub enum Engine {
     Cytoscape,
     D3,
     JointJs,
+    /// A static SVG picture. The server makes it with the Graphviz `dot` program.
+    /// It works with no Internet, but Graphviz must be installed.
+    GraphvizSvg,
 }
 
 impl Engine {
-    pub fn all() -> [Engine; 3] {
-        [Engine::Cytoscape, Engine::D3, Engine::JointJs]
+    pub fn all() -> [Engine; 4] {
+        [Engine::Cytoscape, Engine::D3, Engine::JointJs, Engine::GraphvizSvg]
     }
 
     /// A short key for web forms.
@@ -45,6 +49,7 @@ impl Engine {
             Engine::Cytoscape => "cytoscape",
             Engine::D3 => "d3",
             Engine::JointJs => "jointjs",
+            Engine::GraphvizSvg => "graphviz",
         }
     }
 
@@ -54,6 +59,7 @@ impl Engine {
             Engine::Cytoscape => "Cytoscape.js",
             Engine::D3 => "D3",
             Engine::JointJs => "JointJS",
+            Engine::GraphvizSvg => "Graphviz (static SVG, no Internet)",
         }
     }
 
@@ -70,6 +76,110 @@ impl Engine {
             Engine::Cytoscape => VizEngine::Cytoscape,
             Engine::D3 => VizEngine::D3,
             Engine::JointJs => VizEngine::JointJs,
+            Engine::GraphvizSvg => VizEngine::GraphViz,
+        }
+    }
+}
+
+/// All the layouts, in the order for the web form.
+pub const LAYOUTS: [Layout; 4] = [Layout::Force, Layout::Layered, Layout::Circular, Layout::Radial];
+/// All the edge shapes, in the order for the web form.
+pub const EDGE_SHAPES: [EdgeShape; 5] = [
+    EdgeShape::Straight,
+    EdgeShape::Curved,
+    EdgeShape::Spline,
+    EdgeShape::Polyline,
+    EdgeShape::Orthogonal,
+];
+
+/// A text for people about a layout.
+pub fn layout_label(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Force => "Force (nodes push each other)",
+        Layout::Layered => "Layered (generations in rows)",
+        Layout::Circular => "Circular",
+        Layout::Radial => "Radial (rings around the student)",
+    }
+}
+
+/// How rudof draws the diagram.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagramOptions {
+    pub engine: Engine,
+    pub layout: Layout,
+    /// The shape of the lines. `None` uses the default of the engine.
+    pub edges: Option<EdgeShape>,
+    /// `true` for left to right. `false` for top to bottom.
+    pub left_to_right: bool,
+    /// The space between nodes, in pixels. `None` uses the default of the engine.
+    pub spacing: Option<u32>,
+    /// D3 only: the other nodes move when you drag a node.
+    pub physics: bool,
+}
+
+impl Default for DiagramOptions {
+    fn default() -> Self {
+        DiagramOptions {
+            engine: Engine::Cytoscape,
+            layout: Layout::Force,
+            edges: None,
+            left_to_right: false,
+            spacing: None,
+            physics: true,
+        }
+    }
+}
+
+impl DiagramOptions {
+    /// Read the options from web form values. Unknown values give the defaults.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let d = DiagramOptions::default();
+        DiagramOptions {
+            engine: get("engine").map(|e| Engine::from_key(&e)).unwrap_or(d.engine),
+            layout: get("layout").and_then(|l| l.parse().ok()).unwrap_or(d.layout),
+            edges: get("edges").and_then(|e| e.parse().ok()),
+            left_to_right: get("direction").as_deref() == Some("left_to_right"),
+            spacing: get("spacing")
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|s| s.clamp(10, 200)),
+            // A checkbox: the form sends the value only when it is on. The form also sends
+            // `physics_set`, so that we can tell "off" from "not in the form".
+            physics: get("physics").is_some() || get("physics_set").is_none(),
+        }
+    }
+
+    /// The options as a URL query, for example `engine=d3&layout=radial`.
+    pub fn to_query(&self) -> String {
+        let mut q = format!("engine={}&layout={}", self.engine.key(), self.layout);
+        if let Some(edges) = self.edges {
+            q += &format!("&edges={edges}");
+        }
+        if self.left_to_right {
+            q += "&direction=left_to_right";
+        }
+        if let Some(spacing) = self.spacing {
+            q += &format!("&spacing={spacing}");
+        }
+        q += "&physics_set=1";
+        if self.physics {
+            q += "&physics=on";
+        }
+        q
+    }
+
+    fn viz_config(&self) -> VizConfig {
+        VizConfig {
+            layout: self.layout,
+            edges: self.edges,
+            direction: Some(if self.left_to_right {
+                Direction::LeftToRight
+            } else {
+                Direction::TopToBottom
+            }),
+            spacing: self.spacing,
+            d3: D3Config {
+                physics: Some(self.physics),
+            },
         }
     }
 }
@@ -79,8 +189,8 @@ fn rudof_error(e: impl Display) -> Error {
 }
 
 /// Make a rudof instance with the data of a Turtle text.
-fn rudof_with(turtle: &str) -> Result<Rudof> {
-    let mut rudof = Rudof::new(RudofConfig::default());
+fn rudof_with(turtle: &str, config: RudofConfig) -> Result<Rudof> {
+    let mut rudof = Rudof::new(config);
     let data = [InputSpec::Str(turtle.to_string())];
     rudof
         .load_data()
@@ -129,7 +239,7 @@ fn is_detail(predicate: &str, object: &Object) -> bool {
 /// The triples in the neighbourhood of a node, as N-Triples lines, sorted.
 pub fn neighbourhood_triples(turtle: &str, node_iri: &str, depth: usize, details: bool) -> Result<Vec<String>> {
     let depth = depth.clamp(1, MAX_DEPTH);
-    let rudof = rudof_with(turtle)?;
+    let rudof = rudof_with(turtle, RudofConfig::default())?;
     let mut lines = BTreeSet::new();
     let mut add = |arc: NeighborArc| -> Result<()> {
         let (subject, object) = match arc.direction {
@@ -186,19 +296,43 @@ pub fn neighbourhood_turtle(turtle: &str, node_iri: &str, depth: usize, details:
     Ok(out)
 }
 
-/// Draw a Turtle text as an interactive HTML page with rudof.
-pub fn diagram_html(turtle: &str, engine: Engine) -> Result<String> {
-    let mut rudof = rudof_with(turtle)?;
+/// Draw a Turtle text with rudof. The result is always an HTML page:
+/// an interactive page, or a page with a static SVG picture.
+pub fn diagram_html(turtle: &str, options: &DiagramOptions) -> Result<String> {
+    let config = RudofConfig::default().with_viz(options.viz_config());
+    let mut rudof = rudof_with(turtle, config)?;
     let mut out = Vec::new();
-    let format = ResultDataFormat::Html;
-    let viz = engine.viz();
+    let format = if options.engine == Engine::GraphvizSvg {
+        ResultDataFormat::Svg
+    } else {
+        ResultDataFormat::Html
+    };
+    let viz = options.engine.viz();
     rudof
         .serialize_data(&mut out)
         .with_result_data_format(&format)
         .with_viz_engine(&viz)
         .execute()
-        .map_err(rudof_error)?;
-    String::from_utf8(out).map_err(|e| Error::new(e.to_string()))
+        .map_err(|e| {
+            if options.engine == Engine::GraphvizSvg {
+                Error::new(format!(
+                    "rudof: {e}. The static SVG needs Graphviz. Install it (for example: apt install graphviz)."
+                ))
+            } else {
+                rudof_error(e)
+            }
+        })?;
+    let text = String::from_utf8(out).map_err(|e| Error::new(e.to_string()))?;
+    if options.engine != Engine::GraphvizSvg {
+        return Ok(text);
+    }
+    // Put the SVG in a small page. The SVG can be big, so the page can scroll.
+    let svg = text.find("<svg").map(|i| &text[i..]).unwrap_or(&text);
+    Ok(format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Graphviz diagram</title>\
+         <style>html,body{{margin:0;background:#fff;}} svg{{max-width:none;}}</style></head>\
+         <body>{svg}</body></html>"
+    ))
 }
 
 #[cfg(test)]
@@ -297,15 +431,77 @@ mod tests {
         assert!(has(&lines, r#""A \"quoted\" \\ name""#), "{lines:?}");
     }
 
+    fn options(engine: Engine) -> DiagramOptions {
+        DiagramOptions {
+            engine,
+            ..DiagramOptions::default()
+        }
+    }
+
     #[test]
     fn rudof_draws_an_html_diagram() {
         let (turtle, ana) = family();
         let small = neighbourhood_turtle(&turtle, &ana, 2, false).unwrap();
-        for engine in Engine::all() {
-            let html = diagram_html(&small, engine).unwrap();
+        for engine in [Engine::Cytoscape, Engine::D3, Engine::JointJs] {
+            let html = diagram_html(&small, &options(engine)).unwrap();
             assert!(html.starts_with("<!DOCTYPE html>"), "{engine:?}");
             assert!(html.contains(engine.label()), "{engine:?}");
         }
+    }
+
+    #[test]
+    fn the_layout_goes_to_rudof() {
+        let (turtle, ana) = family();
+        let small = neighbourhood_turtle(&turtle, &ana, 2, false).unwrap();
+        let force = diagram_html(&small, &options(Engine::Cytoscape)).unwrap();
+        let radial = DiagramOptions {
+            layout: Layout::Radial,
+            spacing: Some(80),
+            ..options(Engine::Cytoscape)
+        };
+        let radial = diagram_html(&small, &radial).unwrap();
+        // A Graphviz layout loads Graphviz in the browser. The force layout does not.
+        assert!(!force.contains("twopi"));
+        assert!(radial.contains("twopi"));
+        assert!(radial.contains("80"));
+    }
+
+    /// This test needs the Graphviz `dot` program. Without it, the test does nothing.
+    #[test]
+    fn graphviz_makes_a_static_svg() {
+        if std::process::Command::new("dot").arg("-V").output().is_err() {
+            eprintln!("Graphviz is not installed. We skip this test.");
+            return;
+        }
+        let (turtle, ana) = family();
+        let small = neighbourhood_turtle(&turtle, &ana, 2, false).unwrap();
+        let html = diagram_html(&small, &options(Engine::GraphvizSvg)).unwrap();
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("<svg"));
+        assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn options_go_to_a_query_and_back() {
+        let options = DiagramOptions {
+            engine: Engine::D3,
+            layout: Layout::Layered,
+            edges: Some(EdgeShape::Orthogonal),
+            left_to_right: true,
+            spacing: Some(60),
+            physics: false,
+        };
+        let query = options.to_query();
+        let pairs: Vec<(String, String)> = query
+            .split('&')
+            .map(|p| {
+                let (k, v) = p.split_once('=').unwrap();
+                (k.to_string(), v.to_string())
+            })
+            .collect();
+        let back = DiagramOptions::from_lookup(|key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()));
+        assert_eq!(back, options);
+        assert_eq!(DiagramOptions::from_lookup(|_| None), DiagramOptions::default());
     }
 
     #[test]
