@@ -799,6 +799,17 @@ async fn the_rules_page_shows_the_rules_and_the_inferred_triples() {
     let response = get_with(&router, "/ontology.ttl", &[]).await;
     assert_eq!(response.headers()["content-type"], "text/turtle; charset=utf-8");
     assert!(text_of(response).await.contains("owl:equivalentProperty schema:parent"));
+    // The schema.org mappings: off at the start, then on.
+    assert!(html.contains("Switch on the schema.org mappings"));
+    assert!(html.contains("RULE { ?x schema:parent ?y } WHERE { ?x kg:hasParent ?y }"));
+    let (status, location) = post(&router, "/rules/mappings", "on=on").await;
+    assert_eq!((status, location.as_str()), (StatusCode::SEE_OTHER, "/rules#mappings"));
+    assert!(state.graph.schema_mappings());
+    let (_, html) = get(&router, "/rules").await;
+    assert!(html.contains("Switch off the schema.org mappings"));
+    assert!(html.contains("<code>schema:parent</code>"), "{html}");
+    post(&router, "/rules/mappings", "on=off").await;
+    assert!(!state.graph.schema_mappings());
     assert!(
         html.contains("<code>kg:hasAunt</code></td><td class=\"num\">1</td>"),
         "{html}"

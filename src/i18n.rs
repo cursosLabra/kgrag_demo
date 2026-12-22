@@ -448,6 +448,39 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("Open the page of {person}", "Abrir la página de {person}"),
     // The ontology
+    (
+        "On: the rules also give the schema.org terms.",
+        "Activado: las reglas también dan los términos de schema.org.",
+    ),
+    (
+        "Switch off the schema.org mappings",
+        "Desactivar las correspondencias con schema.org",
+    ),
+    (
+        "Off: the mappings are only documentation.",
+        "Desactivado: las correspondencias son solo documentación.",
+    ),
+    (
+        "Switch on the schema.org mappings",
+        "Activar las correspondencias con schema.org",
+    ),
+    (
+        "Try a query with schema.org terms",
+        "Probar una consulta con términos de schema.org",
+    ),
+    ("Mappings to schema.org", "Correspondencias con schema.org"),
+    (
+        "The ontology maps the kg: terms to schema.org, for example kg:hasParent to schema:parent and kg:Person to schema:Person. Switch on the mappings to use them as rules. Then SPARQL queries can use the schema.org terms.",
+        "La ontología relaciona los términos kg: con schema.org, por ejemplo kg:hasParent con schema:parent y kg:Person con schema:Person. Activa las correspondencias para usarlas como reglas. Así las consultas SPARQL pueden usar los términos de schema.org.",
+    ),
+    (
+        "With the mappings, the graph has many more inferred triples. The setting is only in memory: after a restart, it is off. The data file does not change.",
+        "Con las correspondencias, el grafo tiene muchas más tripletas inferidas. El ajuste está solo en memoria: después de reiniciar, está desactivado. El archivo de datos no cambia.",
+    ),
+    (
+        "Show the rules of the mappings",
+        "Ver las reglas de las correspondencias",
+    ),
     ("The OWL ontology", "La ontología OWL"),
     (
         "The file ontology/family.ttl defines the classes and the properties, with mappings to schema.org. Some axioms are rules, for example a symmetric property, an inverse property or a property chain. The program translates these axioms to SPARQL 1.2 RL rules. The other rules (a test on the gender, or FILTER) are in rules/family.srl.",
@@ -965,8 +998,8 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("The Knowledge Graph", "El grafo de conocimiento"),
     ("SPARQL query", "Consulta SPARQL"),
     (
-        "The prefixes kg:, person:, place:, wd:, rdf: and rdfs: are ready to use. The query cannot change the data.",
-        "Los prefijos kg:, person:, place:, wd:, rdf: y rdfs: ya están declarados. La consulta no puede cambiar los datos.",
+        "The prefixes kg:, person:, course:, place:, occupation:, wd:, schema:, rdf: and rdfs: are ready to use. The query cannot change the data.",
+        "Los prefijos kg:, person:, course:, place:, occupation:, wd:, schema:, rdf: y rdfs: ya están declarados. La consulta no puede cambiar los datos.",
     ),
     ("Run", "Ejecutar"),
     ("All the data (Turtle)", "Todos los datos (Turtle)"),

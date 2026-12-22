@@ -27,6 +27,22 @@ use crate::graph::KG;
 use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::{NamedOrBlankNode, Term};
 
+/// The namespace of schema.org.
+pub const SCHEMA_NS: &str = SCHEMA;
+
+/// Only the rules for the mappings to schema.org, with their axioms. The Rules page shows them.
+pub fn mapping_rules() -> Result<String> {
+    let (axioms, _) = read_axioms(ONTOLOGY)?;
+    let mut out = String::new();
+    for axiom in axioms.iter().filter(|a| !a.is_internal()) {
+        out += &format!("# {}\n", axiom.text());
+        for rule in axiom.rules() {
+            out += &format!("{rule}\n");
+        }
+    }
+    Ok(out)
+}
+
 /// The ontology. It is part of the program.
 pub const ONTOLOGY: &str = include_str!("../ontology/family.ttl");
 
@@ -354,8 +370,9 @@ pub fn to_rules(turtle: &str, include_mappings: bool) -> Result<String> {
 }
 
 /// All the rules of the demo: the rules from the ontology, then the rules in `rules/family.srl`.
-pub fn all_rules(family_rules: &str) -> Result<String> {
-    let mut out = to_rules(ONTOLOGY, false)?;
+/// With `include_mappings`, the rules from the ontology also give the schema.org terms.
+pub fn all_rules(family_rules: &str, include_mappings: bool) -> Result<String> {
+    let mut out = to_rules(ONTOLOGY, include_mappings)?;
     out += "\n# ----- The rules in rules/family.srl -----\n\n";
     // The PREFIX of kg: is already at the start.
     for line in family_rules
@@ -403,6 +420,21 @@ mod tests {
         );
         assert!(rules.contains("RULE { ?x a schema:Person } WHERE { ?x a kg:Person }"));
         crate::rules::compile(&rules).unwrap();
+    }
+
+    #[test]
+    fn the_mapping_rules_are_only_the_schema_org_rules() {
+        let rules = mapping_rules().unwrap();
+        assert!(
+            rules.contains("# kg:hasParent rdfs:subPropertyOf schema:parent"),
+            "{rules}"
+        );
+        assert!(
+            rules
+                .lines()
+                .filter(|l| l.starts_with("RULE"))
+                .all(|l| l.contains("schema:"))
+        );
     }
 
     #[test]

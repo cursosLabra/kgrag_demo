@@ -18,8 +18,18 @@ pub const FAMILY_RULES: &str = include_str!("../rules/family.srl");
 
 /// All the rules: the rules from the OWL ontology (see `crate::owl`), then `FAMILY_RULES`.
 pub fn all_rules() -> &'static str {
+    all_rules_with(false)
+}
+
+/// All the rules. With `schema_mappings`, the rules also give the schema.org terms,
+/// for example `schema:parent` from `kg:hasParent`.
+pub fn all_rules_with(schema_mappings: bool) -> &'static str {
     static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| crate::owl::all_rules(FAMILY_RULES).expect("The ontology is part of the program."))
+    static WITH_SCHEMA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let cell = if schema_mappings { &WITH_SCHEMA } else { &ALL };
+    cell.get_or_init(|| {
+        crate::owl::all_rules(FAMILY_RULES, schema_mappings).expect("The ontology is part of the program.")
+    })
 }
 
 /// The named graph for the inferred triples.

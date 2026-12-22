@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/lang/{code}", get(change_language))
         .route("/debug", get(debug_page).post(debug_send))
         .route("/rules", get(rules_page))
+        .route("/rules/mappings", post(set_mappings))
         .route("/ontology.ttl", get(ontology_file))
         .route("/sparql", get(sparql_page))
         .layer(middleware::from_fn(languages))
@@ -685,13 +686,30 @@ async fn ontology_file() -> Response {
         .into_response()
 }
 
-async fn rules_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
-    Html(html::rules(
+async fn rules_page(State(app): State<AppState>, lang: Lang) -> WebResult<Html<String>> {
+    let on = app.graph.schema_mappings();
+    let mapping_rules = crate::owl::mapping_rules()?;
+    Ok(Html(html::rules(
         lang,
         crate::owl::ONTOLOGY,
-        crate::rules::all_rules(),
+        crate::rules::all_rules_with(on),
         &app.graph.inferred_counts(),
-    ))
+        &html::MappingsView {
+            on,
+            rules: &mapping_rules,
+        },
+    )))
+}
+
+#[derive(Deserialize)]
+struct MappingsForm {
+    on: String,
+}
+
+/// Switch the schema.org mappings on or off.
+async fn set_mappings(State(app): State<AppState>, Form(form): Form<MappingsForm>) -> WebResult<Redirect> {
+    app.graph.set_schema_mappings(form.on == "on")?;
+    Ok(Redirect::to("/rules#mappings"))
 }
 
 async fn graph_page(State(app): State<AppState>, lang: Lang, Query(q): Query<GraphQuery>) -> WebResult<Html<String>> {

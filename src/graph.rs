@@ -35,7 +35,8 @@ use oxigraph::store::Store;
 use rudof_rl::RuleSetIR;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The namespace of our small vocabulary.
 pub const KG: &str = "http://example.org/kg#";
@@ -53,7 +54,7 @@ use courses::course_node;
 pub use courses::{Course, CourseDetails, DEFAULT_COURSE, local_institution, local_occupation};
 
 /// The prefixes that all SPARQL queries can use without a declaration.
-pub const PREFIXES: [(&str, &str); 9] = [
+pub const PREFIXES: [(&str, &str); 10] = [
     ("kg", KG),
     ("person", PERSON),
     ("course", COURSE),
@@ -61,6 +62,7 @@ pub const PREFIXES: [(&str, &str); 9] = [
     ("institution", INSTITUTION),
     ("place", crate::wikidata::LOCAL_PLACE),
     ("wd", crate::wikidata::WD_ENTITY),
+    ("schema", crate::owl::SCHEMA_NS),
     ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
     ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
 ];
@@ -174,8 +176,10 @@ pub struct FamilyGraph {
     store: Store,
     file: Option<PathBuf>,
     next_id: Arc<AtomicU64>,
-    /// The compiled family rules.
-    rules: Arc<RuleSetIR>,
+    /// The compiled family rules. All clones use the same rules.
+    rules: Arc<RwLock<Arc<RuleSetIR>>>,
+    /// The rules also give the schema.org terms (see `set_schema_mappings`).
+    schema_mappings: Arc<AtomicBool>,
     /// The SPARQL queries that the system ran.
     log: QueryLog,
 }
@@ -187,7 +191,8 @@ impl FamilyGraph {
             store: Store::new()?,
             file: None,
             next_id: Arc::new(AtomicU64::new(1)),
-            rules: Arc::new(rules::compile(rules::all_rules())?),
+            rules: Arc::new(RwLock::new(Arc::new(rules::compile(rules::all_rules())?))),
+            schema_mappings: Arc::new(AtomicBool::new(false)),
             log: QueryLog::default(),
         })
     }
@@ -257,10 +262,30 @@ impl FamilyGraph {
 
     /// Run the family rules (SPARQL 1.2 RL) on the stored facts.
     /// Put the inferred triples in the named graph `INFERRED_GRAPH`. Remove the old ones first.
+    /// `true` if the rules also give the schema.org terms.
+    pub fn schema_mappings(&self) -> bool {
+        self.schema_mappings.load(Ordering::SeqCst)
+    }
+
+    /// Use the mappings to schema.org as rules, or not. Then run the rules again.
+    /// With the mappings, SPARQL queries can use terms like `schema:parent` and `schema:Person`.
+    /// The setting is only in memory. The data file does not change.
+    pub fn set_schema_mappings(&self, on: bool) -> Result<()> {
+        let compiled = Arc::new(rules::compile(rules::all_rules_with(on))?);
+        *self.rules.write().map_err(|_| Error::new("The rules are locked."))? = compiled;
+        self.schema_mappings.store(on, Ordering::SeqCst);
+        self.refresh_inferences()
+    }
+
     pub fn refresh_inferences(&self) -> Result<()> {
         let graph = NamedNode::new_unchecked(INFERRED_GRAPH);
         self.store.clear_graph(&graph)?;
-        let inferred = rules::infer(&self.rules, &self.to_turtle()?)?;
+        let rules = self
+            .rules
+            .read()
+            .map_err(|_| Error::new("The rules are locked."))?
+            .clone();
+        let inferred = rules::infer(&rules, &self.to_turtle()?)?;
         self.store.load_from_slice(
             RdfParser::from_format(RdfFormat::NTriples).with_default_graph(graph),
             inferred.as_bytes(),
@@ -970,6 +995,9 @@ impl FamilyGraph {
     /// A copy of the graph, only in memory. Changes to the copy do not change this graph.
     pub fn copy(&self) -> Result<FamilyGraph> {
         let copy = FamilyGraph::in_memory()?;
+        if self.schema_mappings() {
+            copy.set_schema_mappings(true)?;
+        }
         copy.load_turtle(&self.to_turtle()?)?;
         Ok(copy)
     }
@@ -2189,6 +2217,29 @@ mod tests {
         assert_eq!(g.query("ASK { ?s kg:hasFather ?f }").unwrap().rows[0][0], "true");
         g.remove_person(&juan).unwrap();
         assert_eq!(g.query("ASK { ?s kg:hasFather ?f }").unwrap().rows[0][0], "false");
+    }
+
+    #[test]
+    fn the_schema_org_mappings_can_be_switched_on_and_off() {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        let query = "SELECT ?n WHERE { ?c schema:parent ?p . ?p a schema:Person ; kg:name ?n }";
+        assert!(g.query(query).unwrap().rows.is_empty());
+        let before = g.stats().unwrap().inferred;
+        g.set_schema_mappings(true).unwrap();
+        assert!(g.schema_mappings());
+        assert_eq!(g.query(query).unwrap().rows, vec![vec!["Juan".to_string()]]);
+        // The rules run after each change, also with the mappings.
+        g.add_relative(&ana, Relation::new(Parent, Female), Some("Rosa"))
+            .unwrap();
+        assert_eq!(g.query(query).unwrap().rows.len(), 2);
+        // A clone uses the same rules. The data file has no schema.org terms.
+        assert!(g.clone().schema_mappings());
+        assert!(!g.to_turtle().unwrap().contains("schema:parent"));
+        g.set_schema_mappings(false).unwrap();
+        assert!(g.query(query).unwrap().rows.is_empty());
+        assert!(g.stats().unwrap().inferred > before);
     }
 
     #[test]

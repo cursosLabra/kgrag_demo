@@ -1494,7 +1494,21 @@ fn url_encode(text: &str) -> String {
 }
 
 /// The page with the family rules (SPARQL 1.2 RL) and the inferred triples.
-pub fn rules(lang: Lang, ontology: &str, rules_text: &str, counts: &[(String, usize)]) -> String {
+/// The state of the schema.org mappings for the Rules page.
+pub struct MappingsView<'a> {
+    /// The mappings are rules now.
+    pub on: bool,
+    /// The rules that the mappings give.
+    pub rules: &'a str,
+}
+
+pub fn rules(
+    lang: Lang,
+    ontology: &str,
+    rules_text: &str,
+    counts: &[(String, usize)],
+    mappings: &MappingsView,
+) -> String {
     let t = |s: &'static str| tr(lang, s);
     let mut rows = String::new();
     for (property, count) in counts {
@@ -1523,9 +1537,11 @@ pub fn rules(lang: Lang, ontology: &str, rules_text: &str, counts: &[(String, us
 <div class="card"><h2>{inferred_t}</h2>
 <div class="scroll"><table><tr><th>{property_t}</th><th>{triples_t}</th><th></th></tr>{rows}</table></div>
 <p class="muted">{graph_note}</p></div>
+{mappings_card}
 <div class="card"><h2>{ontology_t}</h2><p>{ontology_note}</p><p><a href="/ontology.ttl">ontology.ttl</a></p>
 <details><summary>{show}</summary><pre>{ontology}</pre></details></div>
 <div class="card"><h2>{rules_t}</h2><p class="muted">{file_note}</p><pre>{rules}</pre></div>"#,
+            mappings_card = mappings_card(lang, mappings),
             ontology_t = t("The OWL ontology"),
             ontology_note = t(
                 "The file ontology/family.ttl defines the classes and the properties, with mappings to schema.org. Some axioms are rules, for example a symmetric property, an inverse property or a property chain. The program translates these axioms to SPARQL 1.2 RL rules. The other rules (a test on the gender, or FILTER) are in rules/family.srl."
@@ -1552,6 +1568,52 @@ pub fn rules(lang: Lang, ontology: &str, rules_text: &str, counts: &[(String, us
             ),
             rules = esc(rules_text),
         ),
+    )
+}
+
+/// The card that switches the schema.org mappings on and off.
+fn mappings_card(lang: Lang, m: &MappingsView) -> String {
+    let t = |s: &'static str| tr(lang, s);
+    let query = "SELECT ?child ?parent WHERE {\n  ?c a schema:Person ; schema:parent ?p .\n  OPTIONAL { ?c kg:name ?child }\n  OPTIONAL { ?p kg:name ?parent }\n}";
+    let (state, button, value) = if m.on {
+        (
+            t("On: the rules also give the schema.org terms."),
+            t("Switch off the schema.org mappings"),
+            "off",
+        )
+    } else {
+        (
+            t("Off: the mappings are only documentation."),
+            t("Switch on the schema.org mappings"),
+            "on",
+        )
+    };
+    let try_it = if m.on {
+        format!(
+            r#"<p><a href="/sparql?query={q}">{try_t}</a></p>"#,
+            q = url_encode(query),
+            try_t = t("Try a query with schema.org terms")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<div class="card" id="mappings"><h2>{title}</h2>
+<p>{intro}</p>
+<p><b>{state}</b></p>
+<form method="post" action="/rules/mappings"><input type="hidden" name="on" value="{value}"><button>{button}</button></form>
+{try_it}
+<p class="muted">{note}</p>
+<details><summary>{show}</summary><pre>{rules}</pre></details></div>"#,
+        title = t("Mappings to schema.org"),
+        intro = t(
+            "The ontology maps the kg: terms to schema.org, for example kg:hasParent to schema:parent and kg:Person to schema:Person. Switch on the mappings to use them as rules. Then SPARQL queries can use the schema.org terms."
+        ),
+        note = t(
+            "With the mappings, the graph has many more inferred triples. The setting is only in memory: after a restart, it is off. The data file does not change."
+        ),
+        show = t("Show the rules of the mappings"),
+        rules = esc(m.rules),
     )
 }
 
@@ -1682,7 +1744,7 @@ pub fn sparql(
             q = esc(query),
             run = t("Run"),
             prefixes = t(
-                "The prefixes kg:, person:, place:, wd:, rdf: and rdfs: are ready to use. The query cannot change the data."
+                "The prefixes kg:, person:, course:, place:, occupation:, wd:, schema:, rdf: and rdfs: are ready to use. The query cannot change the data."
             ),
             wikidata_note = t(
                 "Queries on Wikidata go to query.wikidata.org. Write the PREFIX lines that Wikidata does not know. Wikidata limits the number of queries."
@@ -1727,7 +1789,7 @@ pub fn graph(lang: Lang, query: &str, result: Option<Result<&Table, &str>>, turt
             title = t("The Knowledge Graph"),
             sparql = t("SPARQL query"),
             prefixes = t(
-                "The prefixes kg:, person:, place:, wd:, rdf: and rdfs: are ready to use. The query cannot change the data."
+                "The prefixes kg:, person:, course:, place:, occupation:, wd:, schema:, rdf: and rdfs: are ready to use. The query cannot change the data."
             ),
             run = t("Run"),
             more = t("More options and the queries of the system: SPARQL page"),

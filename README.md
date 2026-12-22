@@ -998,10 +998,24 @@ The program (`src/owl.rs`) translates these axioms to SPARQL 1.2 RL rules, as th
 Each rule has a comment with its axiom. The Rules page shows all the rules.
 
 Notes:
-- The translator uses only the axioms between `kg:` terms. The schema.org mappings are documentation:
-  they do not add triples. `owl::to_rules(ONTOLOGY, true)` also makes rules for the mappings,
-  for example `RULE { ?x schema:parent ?y } WHERE { ?x kg:hasParent ?y }`.
-  Then you can query the graph with schema.org terms, but the graph has many more inferred triples.
+- By default, the translator uses only the axioms between `kg:` terms. The schema.org mappings are documentation:
+  they do not add triples.
+- The Rules page has the card **Mappings to schema.org**. Click "Switch on the schema.org mappings".
+  Then the mappings are also rules, for example `RULE { ?x schema:parent ?y } WHERE { ?x kg:hasParent ?y }`,
+  and the rules run again. Now SPARQL queries can use schema.org terms (the prefix `schema:` is ready to use):
+
+  ```sparql
+  SELECT ?child ?parent WHERE {
+    ?c a schema:Person ; schema:parent ?p .
+    OPTIONAL { ?c kg:name ?child }
+    OPTIONAL { ?p kg:name ?parent }
+  }
+  ```
+
+  The card has a link to this query, and it shows the rules of the mappings.
+  With the mappings, the graph has many more inferred triples.
+  The setting is only in memory: after a restart, it is off. The data file does not change.
+  In code: `graph.set_schema_mappings(true)`.
 - `kg:name` and `kg:description` have no domain, because courses and places also use them.
 - The domains and ranges give no new triples for the data of the demo: the program already stores
   the types `kg:Person`, `kg:Place`, `kg:Course` and the others. Only `kg:Student` is new.
