@@ -416,6 +416,8 @@ async fn clear_birth_place(
 struct GraphOptions {
     depth: usize,
     details: bool,
+    /// Show also the links that the rules inferred. This is the default.
+    inferred: bool,
     diagram: DiagramOptions,
 }
 
@@ -428,22 +430,23 @@ impl GraphOptions {
                 .unwrap_or(viz::DEFAULT_DEPTH)
                 .clamp(1, viz::MAX_DEPTH),
             details: q.contains_key("details"),
+            inferred: q.get("view").map(String::as_str) != Some("declared"),
             diagram: DiagramOptions::from_lookup(|key| q.get(key).cloned()),
         }
     }
 }
 
-/// The neighbourhood of a student, as Turtle, made with rudof.
+/// The neighbourhood of a person, as Turtle, made with rudof.
 fn neighbourhood_turtle(app: &App, id: &str, o: &GraphOptions) -> WebResult<String> {
     // Any person has a family graph: a student or a relative.
     app.graph.person(id).ok_or_else(|| not_found(id))?;
     let iri = format!("{}{id}", crate::graph::PERSON);
-    Ok(viz::neighbourhood_turtle(
-        &app.graph.to_turtle()?,
-        &iri,
-        o.depth,
-        o.details,
-    )?)
+    let turtle = if o.inferred {
+        app.graph.to_turtle_with_inferred()?
+    } else {
+        app.graph.to_turtle()?
+    };
+    Ok(viz::neighbourhood_turtle(&turtle, &iri, o.depth, o.details)?)
 }
 
 async fn neighbourhood_page(
@@ -458,7 +461,16 @@ async fn neighbourhood_page(
     let ms = started.elapsed().as_millis() as u64;
     let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
     Ok(Html(html::neighbourhood(
-        lang, &person, o.depth, o.details, &o.diagram, &turtle, ms,
+        lang,
+        &person,
+        &html::GraphView {
+            depth: o.depth,
+            details: o.details,
+            inferred: o.inferred,
+        },
+        &o.diagram,
+        &turtle,
+        ms,
     )))
 }
 

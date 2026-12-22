@@ -686,3 +686,37 @@ async fn a_relative_also_has_a_family_graph() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("&quot;Ana&quot;"), "{html}");
 }
+
+#[tokio::test]
+async fn the_family_graph_shows_the_inferred_links_or_only_the_declared_links() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=grandfather-father-side&name=Paco",
+    )
+    .await;
+
+    // By default, the graph has the inferred links.
+    let (status, html) = get(&router, &format!("/students/{ana}/graph?depth=1&engine=d3")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("http://example.org/kg#hasGrandfather"), "{html}");
+    assert!(html.contains(r#"<option value="inferred" selected>Declared and inferred</option>"#));
+    assert!(!html.contains("view=declared"));
+
+    // With view=declared, the graph has only the stored links.
+    let (_, html) = get(
+        &router,
+        &format!("/students/{ana}/graph?depth=1&engine=d3&view=declared"),
+    )
+    .await;
+    assert!(!html.contains("http://example.org/kg#hasGrandfather"), "{html}");
+    assert!(html.contains("http://example.org/kg#hasParent"));
+    assert!(html.contains(r#"<option value="declared" selected>Only declared</option>"#));
+    // The diagram frame keeps the choice.
+    assert!(html.contains(&format!(r#"src="/students/{ana}/graph.html?depth=1&engine=d3"#)));
+    assert!(html.contains("view=declared\""), "{html}");
+    let (status, _) = get(&router, &format!("/students/{ana}/graph.html?depth=1&view=declared")).await;
+    assert_eq!(status, StatusCode::OK);
+}

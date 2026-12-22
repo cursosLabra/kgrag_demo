@@ -373,15 +373,29 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative]) -> String {
 
 /// The page with the neighbourhood graph of a student.
 /// rudof draws the diagram in the frame.
+/// What the family graph shows.
+pub struct GraphView {
+    /// How many steps from the person.
+    pub depth: usize,
+    /// Show also names, labels and types.
+    pub details: bool,
+    /// Show also the links that the rules inferred.
+    pub inferred: bool,
+}
+
 pub fn neighbourhood(
     lang: Lang,
     student: &Person,
-    depth: usize,
-    details: bool,
+    view: &GraphView,
     options: &DiagramOptions,
     turtle: &str,
     ms: u64,
 ) -> String {
+    let GraphView {
+        depth,
+        details,
+        inferred,
+    } = *view;
     let t = |s: &'static str| tr(lang, s);
     let id = &student.id;
     // The graph of a student is under /students. The graph of a relative is under /people.
@@ -414,6 +428,11 @@ pub fn neighbourhood(
     if details {
         query += "&details=on";
     }
+    if !inferred {
+        query += "&view=declared";
+    }
+    let views =
+        option("inferred", t("Declared and inferred"), inferred) + &option("declared", t("Only declared"), !inferred);
     let triples = turtle
         .lines()
         .filter(|l| l.ends_with(" .") && !l.starts_with('@'))
@@ -428,6 +447,7 @@ pub fn neighbourhood(
 <div class="card">
 <form method="get" action="/{base}/{id}/graph">
 <div class="row">
+<label>{view_l} <select name="view">{views}</select></label>
 <label>{depth_l} <select name="depth">{depths}</select></label>
 <label>{drawing_l} <select name="engine">{engines}</select></label>
 <label>{layout_l} <select name="layout">{layouts}</select></label>
@@ -443,6 +463,7 @@ pub fn neighbourhood(
 <label><input type="checkbox" name="details"{details_checked}> {details_l}</label>
 <button>{show}</button>
 </div></form>
+<p class="muted">{view_note}</p>
 <p class="muted">{depth_note}</p>
 <p class="muted">{layout_note}</p>
 <p class="muted">{found} {interaction}</p>
@@ -461,6 +482,14 @@ pub fn neighbourhood(
             physics_l = t("Physics (D3: other nodes move when you drag a node)"),
             details_l = t("Show details (types, genders, descriptions, Spanish names)"),
             show = t("Show"),
+            view_l = t("Links"),
+            view_note = if inferred {
+                t(
+                    "You see the declared links and the links that the rules inferred, for example kg:hasGrandfather. See the Rules page.",
+                )
+            } else {
+                t("You see only the declared links: the facts in the data file.")
+            },
             depth_note = t(
                 "Depth 1: parents, children, siblings and birth place. Depth 2: grandparents, uncles and aunts. Depth 3: their birth places."
             ),

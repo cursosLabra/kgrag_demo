@@ -616,6 +616,18 @@ pub const CATALOG: &[(&str, &str)] = &[
         "The file rules/family.srl. It is part of the program. Change it and run cargo run again.",
         "El fichero rules/family.srl. Es parte del programa. Cámbialo y ejecuta cargo run otra vez.",
     ),
+    // Graph views
+    ("Links", "Enlaces"),
+    ("Declared and inferred", "Declarados e inferidos"),
+    ("Only declared", "Solo declarados"),
+    (
+        "You see the declared links and the links that the rules inferred, for example kg:hasGrandfather. See the Rules page.",
+        "Ves los enlaces declarados y los enlaces que infirieron las reglas, por ejemplo kg:hasGrandfather. Mira la página Reglas.",
+    ),
+    (
+        "You see only the declared links: the facts in the data file.",
+        "Ves solo los enlaces declarados: los hechos del fichero de datos.",
+    ),
 ];
 
 #[cfg(test)]

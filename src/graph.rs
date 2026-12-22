@@ -179,6 +179,19 @@ impl FamilyGraph {
         String::from_utf8(bytes).map_err(|e| Error::new(e.to_string()))
     }
 
+    /// The stored facts and the inferred triples together, as one Turtle text.
+    /// The family graph diagram uses this text for the inferred view.
+    pub fn to_turtle_with_inferred(&self) -> Result<String> {
+        let inferred = self.store.dump_graph_to_writer(
+            NamedNode::new_unchecked(INFERRED_GRAPH).as_ref(),
+            RdfSerializer::from_format(RdfFormat::NTriples),
+            Vec::new(),
+        )?;
+        // N-Triples lines are also valid Turtle. We add them after the stored facts.
+        let inferred = String::from_utf8(inferred).map_err(|e| Error::new(e.to_string()))?;
+        Ok(format!("{}\n{inferred}", self.to_turtle()?))
+    }
+
     /// Run the rules again, then write the file.
     /// Call this after each change of the data.
     fn changed(&self) -> Result<()> {
