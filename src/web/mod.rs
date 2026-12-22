@@ -98,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .route("/graph.ttl", get(graph_file))
         .route("/lang/{code}", get(change_language))
         .route("/debug", get(debug_page).post(debug_send))
+        .route("/rules", get(rules_page))
         .layer(middleware::from_fn(languages))
         .with_state(state)
 }
@@ -535,6 +536,14 @@ async fn reset_chat(State(app): State<AppState>) -> Redirect {
 #[derive(Deserialize)]
 struct GraphQuery {
     query: Option<String>,
+}
+
+async fn rules_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
+    Html(html::rules(
+        lang,
+        crate::rules::FAMILY_RULES,
+        &app.graph.inferred_counts(),
+    ))
 }
 
 async fn graph_page(State(app): State<AppState>, lang: Lang, Query(q): Query<GraphQuery>) -> WebResult<Html<String>> {

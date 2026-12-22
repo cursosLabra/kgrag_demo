@@ -108,7 +108,7 @@ pub fn page(lang: Lang, title: &str, body: &str) -> String {
         r#"<!doctype html>
 <html lang="{code}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title><style>{STYLE}</style></head>
-<body><nav><b>{brand}</b><a href="/">{home}</a><a href="/students">{students}</a><a href="/chat">{chat}</a><a href="/compare">{compare}</a><a href="/graph">{graph}</a>{switch}</nav>
+<body><nav><b>{brand}</b><a href="/">{home}</a><a href="/students">{students}</a><a href="/chat">{chat}</a><a href="/compare">{compare}</a><a href="/graph">{graph}</a><a href="/rules">{rules}</a>{switch}</nav>
 <main>{body}</main></body></html>"#,
         code = lang.code(),
         title = esc(title),
@@ -118,6 +118,7 @@ pub fn page(lang: Lang, title: &str, body: &str) -> String {
         chat = t("Chat"),
         compare = t("Compare"),
         graph = t("Graph"),
+        rules = t("Rules"),
         switch = language_switch(lang),
     )
 }
@@ -152,21 +153,23 @@ pub fn home(lang: Lang, stats: &Stats, llm_name: &str, wikidata_on: bool) -> Str
 <li><a href="/chat">{chat}</a>: {chat_text}</li>
 <li><a href="/compare">{compare}</a>: {compare_text}</li>
 <li><a href="/graph">{graph}</a>: {graph_text}</li>
+<li><a href="/rules">{rules}</a>: {rules_text}</li>
 </ol>
 <p class="muted">{voluntary}</p>
 </div>
 <div class="card"><h2>{status}</h2>
-<p>{students}: <b>{}</b>. {persons}: <b>{}</b>. {places}: <b>{}</b>. {triples}: <b>{}</b>.</p>
+<p>{students}: <b>{}</b>. {persons}: <b>{}</b>. {places}: <b>{}</b>. {triples}: <b>{}</b>. {inferred}: <b>{}</b>.</p>
 <p>LLM: <b>{}</b>. Wikidata: <b>{}</b>.</p>
 <p><a href="/debug">{debug}</a></p></div>"#,
             stats.students,
             stats.persons,
             stats.places,
             stats.triples,
+            stats.inferred,
             esc(llm_name),
             wikidata,
             h1 = t("Knowledge Graphs + LLMs"),
-            parts = t("This demo has four parts."),
+            parts = t("This demo has five parts."),
             students = t("Students"),
             students_text = t("add the students and, if they want, their family data."),
             chat = t("Chat"),
@@ -175,6 +178,9 @@ pub fn home(lang: Lang, stats: &Stats, llm_name: &str, wikidata_on: bool) -> Str
             compare_text = t("compare two questions or two methods side by side."),
             graph = t("Graph"),
             graph_text = t("see the RDF data and run SPARQL queries."),
+            rules = t("Rules"),
+            rules_text = t("see how rules infer grandparents, uncles, aunts and cousins."),
+            inferred = t("Inferred triples"),
             voluntary =
                 t("All family data is voluntary. Each person can share only what they want. We keep only first names."),
             status = t("Status"),
@@ -1107,6 +1113,66 @@ pub fn debug(lang: Lang, config: Option<&LlmConfig>, sent: Option<(&str, &ApiCal
             send = t("Send a test question"),
             models = t("List the models"),
             note = t("The test sends only your question. It sends no class data. A cloud API can charge for it."),
+        ),
+    )
+}
+
+/// Encode a text for a URL query parameter.
+fn url_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The page with the family rules (SPARQL 1.2 RL) and the inferred triples.
+pub fn rules(lang: Lang, rules_text: &str, counts: &[(String, usize)]) -> String {
+    let t = |s: &'static str| tr(lang, s);
+    let mut rows = String::new();
+    for (property, count) in counts {
+        let query = format!(
+            "SELECT ?person ?name ?relative ?relativeName WHERE {{\n  ?person {property} ?relative .\n  OPTIONAL {{ ?person kg:name ?name }}\n  OPTIONAL {{ ?relative kg:name ?relativeName }}\n}}"
+        );
+        rows += &format!(
+            r#"<tr><td><code>{p}</code></td><td class="num">{count}</td><td><a href="/graph?query={q}">{see}</a></td></tr>"#,
+            p = esc(property),
+            q = url_encode(&query),
+            see = t("See them with SPARQL"),
+        );
+    }
+    if counts.is_empty() {
+        rows = format!(
+            r#"<tr><td colspan="3" class="muted">{}</td></tr>"#,
+            t("No inferred triples yet. Add some family data.")
+        );
+    }
+    page(
+        lang,
+        t("Rules"),
+        &format!(
+            r#"<h1>{title}</h1>
+<div class="card"><p>{intro1}</p><p>{intro2}</p><p>{intro3}</p></div>
+<div class="card"><h2>{inferred_t}</h2>
+<div class="scroll"><table><tr><th>{property_t}</th><th>{triples_t}</th><th></th></tr>{rows}</table></div>
+<p class="muted">{graph_note}</p></div>
+<div class="card"><h2>{rules_t}</h2><p class="muted">{file_note}</p><pre>{rules}</pre></div>"#,
+            title = t("Family rules"),
+            intro1 = t("The graph stores only three basic links: kg:hasParent, kg:hasSibling and kg:gender."),
+            intro2 = t(
+                "Rules in SPARQL 1.2 RL infer the other relations, for example kg:hasGrandfather, kg:hasAunt and kg:hasCousin. The rudof engine runs the rules after each change."
+            ),
+            intro3 = t(
+                "The inferred triples are in a separate named graph. The data file keeps only the facts that people gave. SPARQL queries see both."
+            ),
+            inferred_t = t("Inferred triples"),
+            property_t = t("Property"),
+            triples_t = t("Triples"),
+            graph_note = t("The Turtle text on the Graph page shows only the stored facts."),
+            rules_t = t("The rules"),
+            file_note = t("The file rules/family.srl. It is part of the program. Change it and run cargo run again."),
+            rules = esc(rules_text),
         ),
     )
 }

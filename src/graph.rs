@@ -21,12 +21,14 @@
 
 use crate::error::{Error, Result};
 use crate::relation::{Gender, Kind, Relation, Side};
+use crate::rules::{self, FAMILY_RULES, INFERRED_GRAPH};
 use crate::wikidata::{Hierarchy, Place, ancestors_in_order, qid_from_iri};
 use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use oxigraph::model::vocab::{rdf, rdfs};
-use oxigraph::model::{GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Quad, Term};
+use oxigraph::model::{GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Quad, Term};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
+use rudof_rl::RuleSetIR;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,7 +109,10 @@ pub struct Stats {
     pub students: usize,
     pub persons: usize,
     pub places: usize,
+    /// The stored triples.
     pub triples: usize,
+    /// The triples that the family rules inferred.
+    pub inferred: usize,
 }
 
 /// The family Knowledge Graph.
@@ -117,6 +122,8 @@ pub struct FamilyGraph {
     store: Store,
     file: Option<PathBuf>,
     next_id: Arc<AtomicU64>,
+    /// The compiled family rules.
+    rules: Arc<RuleSetIR>,
 }
 
 impl FamilyGraph {
@@ -126,6 +133,7 @@ impl FamilyGraph {
             store: Store::new()?,
             file: None,
             next_id: Arc::new(AtomicU64::new(1)),
+            rules: Arc::new(rules::compile(FAMILY_RULES)?),
         })
     }
 
@@ -154,7 +162,7 @@ impl FamilyGraph {
             .max()
             .unwrap_or(0);
         self.next_id.fetch_max(max + 1, Ordering::SeqCst);
-        self.save()
+        self.changed()
     }
 
     /// The full graph as Turtle text.
@@ -169,6 +177,40 @@ impl FamilyGraph {
             .store
             .dump_graph_to_writer(GraphNameRef::DefaultGraph, serializer, Vec::new())?;
         String::from_utf8(bytes).map_err(|e| Error::new(e.to_string()))
+    }
+
+    /// Run the rules again, then write the file.
+    /// Call this after each change of the data.
+    fn changed(&self) -> Result<()> {
+        self.refresh_inferences()?;
+        self.save()
+    }
+
+    /// Run the family rules (SPARQL 1.2 RL) on the stored facts.
+    /// Put the inferred triples in the named graph `INFERRED_GRAPH`. Remove the old ones first.
+    pub fn refresh_inferences(&self) -> Result<()> {
+        let graph = NamedNode::new_unchecked(INFERRED_GRAPH);
+        self.store.clear_graph(&graph)?;
+        let inferred = rules::infer(&self.rules, &self.to_turtle()?)?;
+        self.store.load_from_slice(
+            RdfParser::from_format(RdfFormat::NTriples).with_default_graph(graph),
+            inferred.as_bytes(),
+        )?;
+        Ok(())
+    }
+
+    /// The number of inferred triples for each property, for example `("kg:hasAunt", 3)`.
+    pub fn inferred_counts(&self) -> Vec<(String, usize)> {
+        let graph = NamedNode::new_unchecked(INFERRED_GRAPH);
+        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+        for quad in self
+            .store
+            .quads_for_pattern(None, None, None, Some((&graph).into()))
+            .filter_map(|q| q.ok())
+        {
+            *counts.entry(shorten(quad.predicate.as_str())).or_default() += 1;
+        }
+        counts.into_iter().collect()
     }
 
     fn save(&self) -> Result<()> {
@@ -236,6 +278,22 @@ impl FamilyGraph {
             .collect()
     }
 
+    /// The persons linked by a stored or an inferred triple.
+    fn linked_any(&self, subject: &NamedNode, predicate: &NamedNode) -> Vec<NamedNode> {
+        let mut found: Vec<NamedNode> = self
+            .store
+            .quads_for_pattern(Some(subject.into()), Some(predicate.into()), None, None)
+            .filter_map(|q| q.ok())
+            .filter_map(|q| match q.object {
+                Term::NamedNode(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
     fn linked_persons(&self, subject: &NamedNode, predicate: &NamedNode) -> Vec<NamedNode> {
         self.objects(subject, predicate)
             .into_iter()
@@ -292,7 +350,7 @@ impl FamilyGraph {
         }
         let node = self.new_person(Some(name), None)?;
         self.add(&node, &rdf::TYPE.into_owned(), kg("Student"))?;
-        self.save()?;
+        self.changed()?;
         Ok(person_id(node.as_str()).unwrap_or_default().to_string())
     }
 
@@ -401,7 +459,7 @@ impl FamilyGraph {
                 self.link_siblings(&parent, &relative)?;
             }
         }
-        self.save()?;
+        self.changed()?;
         Ok(person_id(relative.as_str()).unwrap_or_default().to_string())
     }
 
@@ -452,40 +510,32 @@ impl FamilyGraph {
     /// All the known relatives of a person (a student or a relative), parents first.
     /// A relative with no gender gets a general name, for example "Child".
     pub fn relatives(&self, id: &str) -> Result<Vec<Relative>> {
-        let student = self.person_node_checked(id)?;
-        let has_parent = kg("hasParent");
-        let has_sibling = kg("hasSibling");
-        let mut found: Vec<(Kind, NamedNode)> = Vec::new();
-        for parent in self.linked_persons(&student, &has_parent) {
-            found.push((Kind::Parent, parent.clone()));
-            let Some(gender) = self.text(&parent, &kg("gender"), None).and_then(|g| Gender::parse(&g)) else {
-                continue;
-            };
-            let side = Side::of_parent(gender);
-            for grandparent in self.linked_persons(&parent, &has_parent) {
-                found.push((Kind::Grandparent(side), grandparent));
+        let person = self.person_node_checked(id)?;
+        // The family rules (rules/family.srl) infer all these links. Here we only read them.
+        let links = [
+            ("hasParent", Kind::Parent),
+            ("hasSibling", Kind::Sibling),
+            ("hasChild", Kind::Child),
+            ("hasGrandparentFatherSide", Kind::Grandparent(Side::Father)),
+            ("hasGrandparentMotherSide", Kind::Grandparent(Side::Mother)),
+            ("hasUncleOrAuntFatherSide", Kind::ParentSibling(Side::Father)),
+            ("hasUncleOrAuntMotherSide", Kind::ParentSibling(Side::Mother)),
+        ];
+        let mut relatives: Vec<Relative> = Vec::new();
+        for (property, kind) in links {
+            for node in self.linked_any(&person, &kg(property)) {
+                if let Some(relative) = self.read_person(&node) {
+                    let relation = Relation {
+                        kind,
+                        gender: relative.gender,
+                    };
+                    relatives.push(Relative {
+                        relation,
+                        person: relative,
+                    });
+                }
             }
-            for parent_sibling in self.linked_persons(&parent, &has_sibling) {
-                found.push((Kind::ParentSibling(side), parent_sibling));
-            }
         }
-        for sibling in self.linked_persons(&student, &has_sibling) {
-            found.push((Kind::Sibling, sibling));
-        }
-        for child in self.subjects(&has_parent, &student.clone().into()) {
-            found.push((Kind::Child, child));
-        }
-        let mut relatives: Vec<Relative> = found
-            .into_iter()
-            .filter_map(|(kind, node)| {
-                let person = self.read_person(&node)?;
-                let relation = Relation {
-                    kind,
-                    gender: person.gender,
-                };
-                Some(Relative { relation, person })
-            })
-            .collect();
         relatives.sort_by_key(|r| (r.relation.order(), r.person.id.clone()));
         relatives.dedup_by(|a, b| a.person.id == b.person.id && a.relation == b.relation);
         Ok(relatives)
@@ -498,7 +548,7 @@ impl FamilyGraph {
         if !name.trim().is_empty() {
             self.add(&node, &kg("name"), Literal::new_simple_literal(name.trim()))?;
         }
-        self.save()
+        self.changed()
     }
 
     /// Set the birth place of a person. We also store the data about the place.
@@ -510,13 +560,13 @@ impl FamilyGraph {
         let place_node = self.write_place(place)?;
         self.remove_all(&person, &kg("bornIn"))?;
         self.add(&person, &kg("bornIn"), place_node)?;
-        self.save()
+        self.changed()
     }
 
     /// Remove the birth place of a person.
     pub fn clear_birth_place(&self, id: &str) -> Result<()> {
         self.remove_all(&person_node(id)?, &kg("bornIn"))?;
-        self.save()
+        self.changed()
     }
 
     fn write_place(&self, place: &Place) -> Result<NamedNode> {
@@ -560,7 +610,7 @@ impl FamilyGraph {
             self.remove_node(&node)?;
         }
         self.remove_lonely_relatives()?;
-        self.save()
+        self.changed()
     }
 
     fn remove_node(&self, node: &NamedNode) -> Result<()> {
@@ -624,7 +674,7 @@ impl FamilyGraph {
             let parent = NamedNode::new_unchecked(format!("{}{parent}", crate::wikidata::WD_ENTITY));
             self.add(&child, &kg("locatedIn"), parent)?;
         }
-        self.save()
+        self.changed()
     }
 
     /// All the places that contain a place, the smallest first. They come from `kg:locatedIn`.
@@ -695,7 +745,13 @@ impl FamilyGraph {
                 .with_prefix(name, iri)
                 .map_err(|e| Error::new(e.to_string()))?;
         }
-        let results = evaluator.parse_query(sparql)?.on_store(&self.store).execute()?;
+        let mut query = evaluator.parse_query(sparql)?;
+        // The query sees the stored facts and the inferred triples.
+        query.dataset_mut().set_default_graph(vec![
+            GraphName::DefaultGraph,
+            NamedNode::new_unchecked(INFERRED_GRAPH).into(),
+        ]);
+        let results = query.on_store(&self.store).execute()?;
         let mut table = Table::default();
         match results {
             QueryResults::Solutions(solutions) => {
@@ -817,8 +873,13 @@ impl FamilyGraph {
             students: count("Student"),
             persons: count("Person"),
             places: count("Place"),
-            triples: self.store.len()?,
+            triples: self.count_triples(GraphNameRef::DefaultGraph),
+            inferred: self.count_triples(NamedNode::new_unchecked(INFERRED_GRAPH).as_ref().into()),
         })
+    }
+
+    fn count_triples(&self, graph: GraphNameRef<'_>) -> usize {
+        self.store.quads_for_pattern(None, None, None, Some(graph)).count()
     }
 }
 
@@ -1266,5 +1327,54 @@ mod tests {
             .filter(|r| r.relation.label() == "Father")
             .count();
         assert_eq!(fathers, 1);
+    }
+
+    #[test]
+    fn the_rules_infer_relations_that_sparql_can_use() {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        g.add_relative(&ana, Relation::new(ParentSibling(Side::Father), Female), Some("Eva"))
+            .unwrap();
+        let eva = g.persons_named("Eva")[0].id.clone();
+        g.add_relative(&eva, Relation::new(Child, Male), Some("Leo")).unwrap();
+        let rows = g
+            .query("SELECT ?a ?c WHERE { ?s kg:name 'Ana' ; kg:hasAunt/kg:name ?a ; kg:hasCousin/kg:name ?c }")
+            .unwrap()
+            .rows;
+        assert_eq!(rows, vec![vec!["Eva".to_string(), "Leo".to_string()]]);
+        assert!(g.stats().unwrap().inferred > 0);
+        assert!(g.inferred_counts().iter().any(|(p, n)| p == "kg:hasCousin" && *n == 2));
+    }
+
+    #[test]
+    fn the_inferred_triples_are_not_in_the_data_file() {
+        let dir = std::env::temp_dir().join(format!("kg-rules-{}", std::process::id()));
+        let file = dir.join("graph.ttl");
+        let g = FamilyGraph::open(&file).unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Grandparent(Side::Mother), Female), Some("Lola"))
+            .unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("hasParent"));
+        assert!(!text.contains("hasGrandmother"), "{text}");
+        // After we open the file again, the rules run again.
+        let again = FamilyGraph::open(&file).unwrap();
+        let rows = again
+            .query("SELECT ?g WHERE { ?s kg:hasGrandmother/kg:name ?g }")
+            .unwrap()
+            .rows;
+        assert_eq!(rows, vec![vec!["Lola".to_string()]]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn removing_a_person_also_removes_the_inferred_links() {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        let juan = g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        assert_eq!(g.query("ASK { ?s kg:hasFather ?f }").unwrap().rows[0][0], "true");
+        g.remove_person(&juan).unwrap();
+        assert_eq!(g.query("ASK { ?s kg:hasFather ?f }").unwrap().rows[0][0], "false");
     }
 }

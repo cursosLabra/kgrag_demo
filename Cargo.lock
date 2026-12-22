@@ -1564,6 +1564,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rudof_lib",
  "rudof_rdf",
+ "rudof_rl",
  "rudof_viz",
  "serde",
  "serde_json",

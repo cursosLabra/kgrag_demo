@@ -75,6 +75,7 @@ These persons are not real.
 | `/chat`     | Ask questions in English or Spanish.                         |
 | `/compare`  | Ask two questions side by side. Compare the answers.         |
 | `/graph`    | Run SPARQL queries. See all the data as Turtle.              |
+| `/rules`    | See the family rules and the inferred triples.               |
 
 ## Languages: English and Spanish
 
@@ -588,13 +589,7 @@ The prefix `kg:` is `http://example.org/kg#`.
 | `rdfs:label`     | The name of a place, in English and Spanish. |
 
 We store only three family links: `hasParent`, `hasSibling` and `gender`.
-All other relations come from these links:
-
-| Relation      | SPARQL path                                  |
-|---------------|----------------------------------------------|
-| Grandparent   | `?s kg:hasParent/kg:hasParent ?g`            |
-| Uncle or aunt | `?s kg:hasParent/kg:hasSibling ?u`           |
-| Child         | `?child kg:hasParent ?s`                     |
+Rules infer all other relations. See "Family rules" below.
 
 Example in Turtle:
 
@@ -613,6 +608,56 @@ wd:Q2807 a kg:Place ;
     rdfs:label "Madrid"@en, "Madrid"@es ;
     kg:country wd:Q29 .
 ```
+
+## Family rules (SPARQL 1.2 RL)
+
+The demo does not store grandparents, uncles, aunts or cousins.
+Rules infer them from the three stored links.
+The rules use SPARQL 1.2 RL, the SPARQL Rule Language (a W3C draft).
+The rudof engine (`rudof_rl`) runs them.
+
+The rules are in `rules/family.srl`. An example:
+
+```sparql
+PREFIX kg: <http://example.org/kg#>
+RULE { ?x kg:hasFather ?p } WHERE { ?x kg:hasParent ?p . ?p kg:gender "male" }
+RULE { ?x kg:hasUncleOrAunt ?u } WHERE { ?x kg:hasParent ?p . ?p kg:hasSibling ?u }
+RULE { ?x kg:hasAunt ?u } WHERE { ?x kg:hasUncleOrAunt ?u . ?u kg:gender "female" }
+RULE { ?x kg:hasAncestor ?z } WHERE { ?x kg:hasParent ?y . ?y kg:hasAncestor ?z }
+```
+
+How it works:
+- After each change, the demo runs the rules on the stored facts. For the demo data, this takes a few milliseconds.
+- The inferred triples go to the named graph `<http://example.org/kg/inferred>`.
+- The data file keeps only the stored facts. The Turtle text on the Graph page also shows only these facts.
+- SPARQL queries see the stored facts and the inferred triples together.
+- The student and person pages read the inferred links. The Rust code has no family logic.
+- The chat prompt lists the inferred properties. Thus the LLM can write `?s kg:hasAunt ?a`.
+  This is simpler than a path, and small models make fewer errors.
+
+The inferred properties:
+
+| Property | Meaning |
+|---|---|
+| `kg:hasChild`, `kg:hasSon`, `kg:hasDaughter` | The children. |
+| `kg:hasFather`, `kg:hasMother` | The parents, with the gender. |
+| `kg:hasBrother`, `kg:hasSister` | The siblings, with the gender. Siblings go in both directions. |
+| `kg:hasGrandparent`, `kg:hasGrandfather`, `kg:hasGrandmother` | The grandparents. |
+| `kg:hasGrandparentFatherSide`, `kg:hasGrandparentMotherSide` | The grandparents on one side. |
+| `kg:hasUncleOrAunt`, `kg:hasUncle`, `kg:hasAunt` | The siblings of a parent. |
+| `kg:hasUncleOrAuntFatherSide`, `kg:hasUncleOrAuntMotherSide` | Uncles and aunts on one side. |
+| `kg:hasCousin` | The children of an uncle or an aunt. |
+| `kg:hasAncestor`, `kg:hasDescendant` | All generations. These rules are recursive. |
+
+The page `/rules` shows the rules and the number of inferred triples for each property.
+Each property has a link that runs a SPARQL query on the Graph page.
+
+Notes:
+- The rules do not make two persons with the same parent into siblings. Thus half-siblings are not siblings by mistake.
+  Add sibling links on the page of a person.
+- To change the rules, edit `rules/family.srl` and run `cargo run` again. The file is part of the program.
+  A test checks that the rules compile.
+- SPARQL 1.2 RL is a draft. The syntax can change in a new version of rudof.
 
 ## SPARQL examples
 
@@ -634,7 +679,7 @@ Students with a grandparent born in another country:
 SELECT DISTINCT ?name ?grandparent ?country WHERE {
   ?s a kg:Student ; kg:name ?name ;
      kg:bornIn/kg:country ?home ;
-     kg:hasParent/kg:hasParent ?g .
+     kg:hasGrandparent ?g .
   ?g kg:bornIn/kg:country ?c .
   ?c rdfs:label ?country .
   FILTER(?c != ?home && LANG(?country) = "en")
@@ -685,6 +730,8 @@ cargo test
 |-----------------------|--------------------------------------------------------|
 | `src/graph.rs`        | The family Knowledge Graph in Oxigraph.                |
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
+| `src/rules.rs`        | The inference with the family rules (rudof_rl).        |
+| `rules/family.srl`    | The family rules in SPARQL 1.2 RL.                     |
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
 | `src/llm.rs`          | The `Llm` trait and the Ollama, OpenAI and Anthropic clients. |
 | `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |

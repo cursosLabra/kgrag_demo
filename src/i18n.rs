@@ -155,7 +155,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("off", "desactivado"),
     // Home page
     ("Knowledge Graphs + LLMs", "Grafos de conocimiento + LLM"),
-    ("This demo has four parts.", "Esta demo tiene cuatro partes."),
+    ("This demo has five parts.", "Esta demo tiene cinco partes."),
     (
         "add the students and, if they want, their family data.",
         "añade los estudiantes y, si quieren, los datos de su familia.",
@@ -580,6 +580,41 @@ pub const CATALOG: &[(&str, &str)] = &[
     (
         "This person already has two parents.",
         "Esta persona ya tiene dos padres.",
+    ),
+    // Rules page
+    ("Rules", "Reglas"),
+    ("Family rules", "Reglas de la familia"),
+    (
+        "see how rules infer grandparents, uncles, aunts and cousins.",
+        "mira cómo las reglas infieren abuelos, tíos y primos.",
+    ),
+    ("Inferred triples", "Tripletas inferidas"),
+    ("See them with SPARQL", "Verlas con SPARQL"),
+    (
+        "No inferred triples yet. Add some family data.",
+        "Aún no hay tripletas inferidas. Añade datos de la familia.",
+    ),
+    ("Property", "Propiedad"),
+    ("The rules", "Las reglas"),
+    (
+        "The graph stores only three basic links: kg:hasParent, kg:hasSibling and kg:gender.",
+        "El grafo guarda solo tres enlaces básicos: kg:hasParent, kg:hasSibling y kg:gender.",
+    ),
+    (
+        "Rules in SPARQL 1.2 RL infer the other relations, for example kg:hasGrandfather, kg:hasAunt and kg:hasCousin. The rudof engine runs the rules after each change.",
+        "Reglas en SPARQL 1.2 RL infieren las otras relaciones, por ejemplo kg:hasGrandfather, kg:hasAunt y kg:hasCousin. El motor de rudof ejecuta las reglas después de cada cambio.",
+    ),
+    (
+        "The inferred triples are in a separate named graph. The data file keeps only the facts that people gave. SPARQL queries see both.",
+        "Las tripletas inferidas están en un grafo con nombre aparte. El fichero de datos guarda solo los hechos que dio la gente. Las consultas SPARQL ven los dos.",
+    ),
+    (
+        "The Turtle text on the Graph page shows only the stored facts.",
+        "El texto Turtle de la página Grafo muestra solo los hechos guardados.",
+    ),
+    (
+        "The file rules/family.srl. It is part of the program. Change it and run cargo run again.",
+        "El fichero rules/family.srl. Es parte del programa. Cámbialo y ejecuta cargo run otra vez.",
     ),
 ];
 

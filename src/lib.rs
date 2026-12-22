@@ -17,6 +17,7 @@ pub mod graph;
 pub mod i18n;
 pub mod llm;
 pub mod relation;
+pub mod rules;
 pub mod viz;
 pub mod web;
 pub mod wikidata;

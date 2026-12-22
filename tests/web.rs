@@ -620,3 +620,31 @@ async fn the_debug_page_shows_the_error_of_the_api() {
     let (_, html) = post_body(&router, "/debug?lang=es", "action=chat&question=Hi").await;
     assert!(html.contains("Falló:"));
 }
+
+#[tokio::test]
+async fn the_rules_page_shows_the_rules_and_the_inferred_triples() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=aunt-mother-side&name=Eva",
+    )
+    .await;
+    let (status, html) = get(&router, "/rules").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("RULE { ?x kg:hasAunt ?u }"), "{html}");
+    assert!(
+        html.contains("<code>kg:hasAunt</code></td><td class=\"num\">1</td>"),
+        "{html}"
+    );
+    // The link runs a SPARQL query that finds the aunt.
+    let (_, html) = get(
+        &router,
+        "/graph?query=SELECT%20%3Fa%20WHERE%20%7B%20%3Fs%20kg%3AhasAunt%2Fkg%3Aname%20%3Fa%20%7D",
+    )
+    .await;
+    assert!(html.contains("Eva"));
+    let (_, html) = get(&router, "/rules?lang=es").await;
+    assert!(html.contains("Reglas de la familia"));
+}

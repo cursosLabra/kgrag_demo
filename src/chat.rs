@@ -50,10 +50,18 @@ The data model:
 - ?place kg:country ?country . The country of a place. The country also has rdfs:label.
 - ?place kg:locatedIn ?region . A larger place that contains the place: a province, a region, a country or a continent.
 
+Family rules add these links. Use them. They are simpler than paths.
+- ?p kg:hasFather ?f .  ?p kg:hasMother ?m .
+- ?p kg:hasChild ?c .  ?p kg:hasSon ?c .  ?p kg:hasDaughter ?c .
+- ?p kg:hasBrother ?b .  ?p kg:hasSister ?s .
+- ?p kg:hasGrandparent ?g .  ?p kg:hasGrandfather ?g .  ?p kg:hasGrandmother ?g .
+- ?p kg:hasGrandparentFatherSide ?g .  ?p kg:hasGrandparentMotherSide ?g .
+- ?p kg:hasUncleOrAunt ?u .  ?p kg:hasUncle ?u .  ?p kg:hasAunt ?u .
+- ?p kg:hasUncleOrAuntFatherSide ?u .  ?p kg:hasUncleOrAuntMotherSide ?u .
+- ?p kg:hasCousin ?c .
+- ?p kg:hasAncestor ?a .  ?p kg:hasDescendant ?d .   All generations.
+
 Useful patterns:
-- A grandparent: ?s kg:hasParent/kg:hasParent ?grandparent .
-- An uncle or an aunt: ?s kg:hasParent/kg:hasSibling ?uncle .
-- A child: ?child kg:hasParent ?p .
 - Born in a city, a region, a country or a continent: ?p kg:bornIn ?place . ?place (kg:country|kg:locatedIn)* ?where . (see Example 1)
 - Compare names with no case: FILTER(LCASE(STR(?name)) = "madrid")
 
@@ -84,8 +92,8 @@ Example 2.
 Question: ¿Qué estudiantes tienen un abuelo nacido en España?
 ```sparql
 SELECT DISTINCT ?studentName ?grandfatherName ?place ?placeName WHERE {
-  ?student a kg:Student ; kg:name ?studentName ; kg:hasParent/kg:hasParent ?gf .
-  ?gf kg:gender "male" ; kg:bornIn ?place .
+  ?student a kg:Student ; kg:name ?studentName ; kg:hasGrandfather ?gf .
+  ?gf kg:bornIn ?place .
   ?place (kg:country|kg:locatedIn)* ?country .
   ?country rdfs:label ?countryName .
   FILTER(LCASE(STR(?countryName)) IN ("spain", "españa"))
@@ -108,8 +116,7 @@ Example 4.
 Question: Where were the mothers of the students born?
 ```sparql
 SELECT DISTINCT ?studentName ?motherName ?place ?placeName WHERE {
-  ?s a kg:Student ; kg:name ?studentName ; kg:hasParent ?m .
-  ?m kg:gender "female" .
+  ?s a kg:Student ; kg:name ?studentName ; kg:hasMother ?m .
   OPTIONAL { ?m kg:name ?motherName }
   OPTIONAL { ?m kg:bornIn ?place . ?place rdfs:label ?placeName FILTER(LANG(?placeName) = "en") }
 }
