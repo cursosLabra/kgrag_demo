@@ -7,6 +7,8 @@ use std::time::Instant;
 /// How the chat finds the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
+    /// The router chooses the method and the LLM for each question. See the module `router`.
+    Auto,
     /// The code finds the answer in the graph and in Wikidata, with fixed queries.
     /// The LLM only reads the question, if the code does not understand it.
     /// See the module `graph_first`.
@@ -29,8 +31,9 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn all() -> [Mode; 6] {
+    pub fn all() -> [Mode; 7] {
         [
+            Mode::Auto,
             Mode::Graph,
             Mode::Sparql,
             Mode::Wikidata,
@@ -49,6 +52,7 @@ impl Mode {
             Mode::Rag => "rag",
             Mode::Wikidata => "wikidata",
             Mode::GraphRag => "graphrag",
+            Mode::Auto => "auto",
         }
     }
 
@@ -61,6 +65,7 @@ impl Mode {
             Mode::Rag => "Vector RAG",
             Mode::Wikidata => "Wikidata SPARQL",
             Mode::GraphRag => "GraphRAG (communities)",
+            Mode::Auto => "Automatic (router)",
         }
     }
 
@@ -81,6 +86,9 @@ impl Mode {
             }
             Mode::Wikidata => {
                 "The code links the names to Wikidata. The LLM writes a query for Wikidata, and the code checks it. 2 or more LLM calls."
+            }
+            Mode::Auto => {
+                "A router chooses the method and the LLM for each question. If the code understands the question, it uses graph first. If not, the fast LLM sorts the question: simple questions go to the fast LLM, open or difficult questions go to the strong LLM."
             }
             Mode::GraphRag => {
                 "The code finds communities in the graph (usually families) and the LLM writes a report for each one. A question with names uses their facts and reports (local search). An open question uses all the reports (global search). 1 or more LLM calls."
@@ -144,6 +152,8 @@ pub struct Trace {
     pub retrieved: Vec<(f32, String)>,
     /// The names and properties that the code linked to Wikidata identifiers (Wikidata mode).
     pub linked: Vec<String>,
+    /// The decision of the router (automatic mode).
+    pub route: Option<crate::qa::router::Route>,
     /// What the GraphRAG method did (GraphRAG mode).
     pub graphrag: Option<crate::qa::graphrag::GraphRagTrace>,
 }

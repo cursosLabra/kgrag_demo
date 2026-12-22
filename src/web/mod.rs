@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::graph::{FamilyGraph, is_person_id};
 use crate::i18n::{self, Lang, tr_dynamic};
 use crate::llm::debug::{self, Action};
-use crate::llm::{Llm, LlmConfig, ModelList, ModelSpec};
+use crate::llm::{Llm, LlmConfig, ModelList};
 use crate::qa::{ChatEngine, Mode, Turn};
 use crate::relation::Relation;
 use crate::sparql_log::Target;
@@ -82,24 +82,17 @@ impl App {
         )
     }
 
-    /// Make the app from the LLM settings. `specs` has the main model first.
+    /// Make the app from the LLM settings. `models` has the main model first and the router roles.
     /// `embedder` and `files.vectors` are for the RAG method, `files.communities` for GraphRAG.
     pub fn from_config(
         graph: FamilyGraph,
-        specs: &[ModelSpec],
+        models: ModelList,
         places: Arc<dyn PlaceService>,
         wikidata_on: bool,
         embedder: Arc<dyn crate::embed::Embedder>,
         files: IndexFiles,
     ) -> AppState {
-        App::build(
-            graph,
-            ModelList::from_specs(specs),
-            places,
-            wikidata_on,
-            embedder,
-            files,
-        )
+        App::build(graph, models, places, wikidata_on, embedder, files)
     }
 
     fn build(
@@ -112,7 +105,11 @@ impl App {
     ) -> AppState {
         let engine = ChatEngine::new(graph.clone(), models.main_llm(), places.clone())
             .with_rag(embedder, files.vectors)
-            .with_graphrag_file(files.communities);
+            .with_graphrag_file(files.communities)
+            .with_router(
+                models.fast().llm.clone().expect("The fast model has a client."),
+                models.strong().llm.clone().expect("The strong model has a client."),
+            );
         Arc::new(App {
             graph,
             places,
@@ -131,6 +128,7 @@ impl App {
 
     /// The models for the lists of the pages.
     pub fn model_options(&self) -> Vec<html::ModelOption> {
+        let (fast, strong) = (&self.models.fast().key, &self.models.strong().key);
         self.models
             .iter()
             .map(|m| html::ModelOption {
@@ -138,6 +136,12 @@ impl App {
                 name: m.name.clone(),
                 cloud: m.cloud,
                 error: m.error.clone(),
+                router: match (&m.key == fast, &m.key == strong) {
+                    (true, true) => Some("router: fast and strong"),
+                    (true, false) => Some("router: fast"),
+                    (false, true) => Some("router: strong"),
+                    (false, false) => None,
+                },
             })
             .collect()
     }

@@ -6,6 +6,7 @@
 
 use kgrag_demo::config::Config;
 use kgrag_demo::graph::FamilyGraph;
+use kgrag_demo::llm::ModelList;
 use kgrag_demo::web::{App, IndexFiles, router};
 use kgrag_demo::wikidata::{NoPlaces, PlaceService, WikidataClient};
 use std::sync::Arc;
@@ -51,9 +52,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(NoPlaces)
     };
     let embedder = config.embed.build();
+    let mut models = ModelList::from_specs(&config.models);
+    for warning in models.set_roles(config.router_fast.as_deref(), config.router_strong.as_deref()) {
+        println!("Note: {warning}");
+    }
     let app = App::from_config(
         graph,
-        &config.models,
+        models,
         places,
         config.wikidata,
         embedder.clone(),
@@ -77,6 +82,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some(e) => println!("Other LLM: {} is not available: {e}", model.key),
         }
     }
+    println!(
+        "Router: fast LLM {}, strong LLM {} (ROUTER_FAST, ROUTER_STRONG)",
+        app.models.fast().name,
+        app.models.strong().name
+    );
     println!("Wikidata: {}", if config.wikidata { "on" } else { "off" });
     println!(
         "Embeddings for the RAG method: {} (index: {})",

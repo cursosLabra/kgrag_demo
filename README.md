@@ -43,6 +43,7 @@ Point to a name to see its help, or read the help line under the list.
 
 | Name in the list    | What it does                                                                 | LLM calls |
 |---------------------|------------------------------------------------------------------------------|-----------|
+| Automatic (router) | The router chooses one of the methods below and the fast or the strong LLM for each question. | 0 or 1 + the method |
 | Graph first         | The code finds the answer with fixed queries. The LLM only reads unclear questions. | 0 or 1 |
 | LLM writes SPARQL   | The LLM writes SPARQL for the class graph. The code adds facts from Wikidata. | 2        |
 | Wikidata SPARQL     | The code links the names to Wikidata. The LLM writes a Wikidata query.        | 2 or more |
@@ -472,6 +473,47 @@ and the points of the map step.
   the graph-first method is better: it uses the regions and fixed queries.
 - **Cost.** The reports cost LLM calls one time. After that, a local search needs 1 LLM call.
 
+## The router: the method and the LLM for each question
+
+On the chat page, set "Method" to **Automatic (router)**. The router chooses the method and the LLM
+for each question. A small local LLM is fast and free. A large or cloud LLM is better for open or difficult questions.
+
+1. **Rules first.** If the code of the graph-first method understands the question
+   (for example "Who was born in Spain?"), the router uses the graph-first method with the fast LLM.
+   There is no extra LLM call.
+2. **The fast LLM sorts the question.** If not, the fast LLM gives one category:
+
+| Category | Example | Method | LLM |
+|----------|---------|--------|-----|
+| general | "Hello", "What is a Knowledge Graph?" | All facts as text | fast |
+| simple fact | "Who are the cousins of Ana?" | Graph first | fast |
+| difficult | "How many students were born in each country?" | LLM writes SPARQL | strong |
+| open | "What do the families have in common?" | GraphRAG | strong |
+| world | "What is the population of the birth places?" | Wikidata SPARQL | strong |
+
+If the fast LLM gives no category, the router uses the graph-first method with the fast LLM.
+
+"How I found this" tells why the router chose the method and the LLM. The time table has the step
+"Router chooses the method and the LLM". Under each answer: "Method: Automatic (router) → GraphRAG (communities) · LLM: ...".
+
+Choose the two LLMs with `ROUTER_FAST` and `ROUTER_STRONG`. Each value is a key of the list of models:
+the main model or a model of `LLM_MODELS`.
+
+```bash
+export LLM_MODEL=llama3.2:3b
+export LLM_MODELS="anthropic:claude-haiku-5-5"
+export ROUTER_FAST=ollama:llama3.2:3b          # the default: the first local model
+export ROUTER_STRONG=anthropic:claude-haiku-5-5 # the default: the first cloud model
+cargo run
+```
+
+- With no cloud model, the strong LLM is the largest local model, from its name (`qwen2.5:7b` before `llama3.2:3b`).
+  With only one model, the router uses it for both roles: it still chooses the method.
+- If a key is not in the list, or the model has an error, the server writes a note and uses the default.
+- The list "LLM" marks the two models with "router: fast" and "router: strong".
+  In the automatic method, the list is off: the router chooses the LLM.
+- Privacy: with a cloud strong LLM, the router sends the open and difficult questions to the Internet.
+
 ## The grounding phase: check the facts and explain them
 
 An LLM can make mistakes. For example, it can say that a person from Peru was born in Andalusia,
@@ -615,6 +657,8 @@ Set these environment variables before `cargo run`.
 | `LLM_WARMUP`   | `on`                       | Load the model when the server starts. Ollama only. |
 | `LLM_REASONING_EFFORT` | (none)             | For reasoning models: `none`, `minimal`, `low`, `medium` or `high`. OpenAI and Gemini only. |
 | `LLM_MODELS`   | (none)                     | More models for the chat and the compare page, for example `ollama:qwen2.5:7b, anthropic:claude-haiku-5-5`. See "More than one LLM". |
+| `ROUTER_FAST`  | first local model          | The fast LLM of the router, a key from the list of models, for example `ollama:llama3.2:3b`. See "The router". |
+| `ROUTER_STRONG`| first cloud model          | The strong LLM of the router, for example `anthropic:claude-haiku-5-5`. With no cloud model: the largest local model. |
 
 The providers:
 

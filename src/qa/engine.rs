@@ -27,6 +27,8 @@ pub struct ChatEngine {
     regions_tried: Arc<tokio::sync::Mutex<HashSet<String>>>,
     /// The vector index of the RAG method. `None` if there is no embedding model.
     pub rag: Option<Arc<crate::qa::rag::VectorIndex>>,
+    /// The fast and the strong LLM of the router. `None`: the router uses `llm` for both.
+    pub router: Option<crate::qa::router::RouterLlms>,
     /// The community reports of the GraphRAG method.
     pub graphrag: Arc<crate::qa::graphrag::ReportStore>,
 }
@@ -40,6 +42,7 @@ impl ChatEngine {
             cache: Arc::new(Mutex::new(HashMap::new())),
             regions_tried: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             rag: None,
+            router: None,
             graphrag: Arc::new(crate::qa::graphrag::ReportStore::new(None)),
         }
     }
@@ -80,11 +83,31 @@ impl ChatEngine {
         Ok(turn)
     }
 
-    /// Answer a question with the given mode.
+    /// Answer a question with the given mode. In the automatic mode, the router chooses
+    /// the method and the LLM first.
     pub async fn ask_with(&self, history: &[Turn], question: &str, mode: Mode) -> Result<Turn> {
         let started = Instant::now();
         let regions = self.regions_step().await;
-        let mut turn = match mode {
+        let mut turn = if mode == Mode::Auto {
+            let (route, timing) = self.route(history, question).await?;
+            let engine = self.with_llm(self.route_llm(&route));
+            let mut turn = engine.run_method(history, question, route.mode).await?;
+            turn.trace.timings.insert(0, timing);
+            turn.trace.route = Some(route);
+            turn
+        } else {
+            self.run_method(history, question, mode).await?
+        };
+        if let Some(timing) = regions {
+            turn.trace.timings.insert(0, timing);
+        }
+        turn.trace.total_ms = started.elapsed().as_millis() as u64;
+        Ok(turn)
+    }
+
+    /// Answer a question with one method.
+    async fn run_method(&self, history: &[Turn], question: &str, mode: Mode) -> Result<Turn> {
+        Ok(match mode {
             Mode::Facts => {
                 let facts = self.graph.facts_text()?;
                 if facts.len() > MAX_FACTS_MODE_CHARS {
@@ -95,16 +118,12 @@ impl ChatEngine {
                 }
             }
             Mode::Sparql => self.ask_with_sparql(history, question).await?,
-            Mode::Graph => self.ask_graph_first(history, question).await?,
+            // The router never chooses the automatic mode. Graph first is the safe choice.
+            Mode::Graph | Mode::Auto => self.ask_graph_first(history, question).await?,
             Mode::Rag => self.ask_rag(history, question).await?,
             Mode::Wikidata => self.ask_wikidata(history, question).await?,
             Mode::GraphRag => self.ask_graphrag(history, question).await?,
-        };
-        if let Some(timing) = regions {
-            turn.trace.timings.insert(0, timing);
-            turn.trace.total_ms = started.elapsed().as_millis() as u64;
-        }
-        Ok(turn)
+        })
     }
 
     /// Get from Wikidata the regions of new birth places, one time for each place.

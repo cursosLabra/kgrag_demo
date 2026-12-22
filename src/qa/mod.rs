@@ -11,6 +11,8 @@
 //! | `GraphRag`  | `graphrag`    | Communities of the graph, their reports, local or global search.      |
 //! | `Facts`     | `facts`       | All the facts as text. 1 LLM call.                                    |
 //!
+//! `Auto` uses the module `router`: it chooses one of the methods above and an LLM for each question.
+//!
 //! The other modules:
 //! - `engine`: the shared parts (graph, LLM, Wikidata, caches) and the choice of the method.
 //! - `turn`: the answer and the `Trace` of each step. The web page shows the trace.
@@ -22,6 +24,7 @@ pub mod graph_first;
 pub mod graphrag;
 pub mod grounding;
 pub mod rag;
+pub mod router;
 pub mod sparql;
 #[cfg(test)]
 mod tests;

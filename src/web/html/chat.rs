@@ -90,6 +90,7 @@ if (model) {{
 {help_script}
 bindHelp('mode', 'modeHelp');
 bindHelp('model', 'modelHelp');
+autoModel('mode', 'model', 'modelHelp');
 var ground = document.getElementById('ground');
 try {{ ground.checked = localStorage.getItem('ground') === '1'; }} catch (e) {{}}
 ground.addEventListener('change', function () {{ try {{ localStorage.setItem('ground', ground.checked ? '1' : '0'); }} catch (e) {{}} }});
@@ -165,6 +166,9 @@ pub(super) fn trace(lang: Lang, turn: &Turn) -> String {
     let p = |text: &str| format!("<p>{text}</p>");
     let mut out = format!("<details><summary>{}</summary>", tr(lang, "How I found this"));
     let llm = format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
+    if let Some(route) = &t.route {
+        out += &route_text(lang, route);
+    }
     if t.mode == Mode::Facts {
         out += &p(tr(
             lang,
@@ -459,6 +463,23 @@ pub fn mode_select(lang: Lang, id: &str, name: &str, selected: Mode) -> String {
 
 /// The script that shows the help of the chosen option of a list in a line under it.
 const HELP_SCRIPT: &str = r#"
+function autoModel(modeId, modelId, helpId) {
+  var mode = document.getElementById(modeId), model = document.getElementById(modelId);
+  if (!mode || !model) { return; }
+  var help = helpId ? document.getElementById(helpId) : null;
+  var update = function () {
+    var auto = mode.value === 'auto';
+    model.disabled = auto;
+    model.title = auto ? model.dataset.auto : '';
+    if (help) {
+      var o = model.options[model.selectedIndex];
+      help.textContent = auto ? model.dataset.auto : (o ? (o.dataset.help || '') : '');
+    }
+  };
+  mode.addEventListener('change', update);
+  model.addEventListener('change', update);
+  update();
+}
 function bindHelp(selectId, helpId) {
   var s = document.getElementById(selectId), h = document.getElementById(helpId);
   if (!s || !h) { return; }
@@ -468,15 +489,53 @@ function bindHelp(selectId, helpId) {
 }
 "#;
 
-/// The method and the LLM of an answer, on one line.
+/// The method and the LLM of an answer, on one line. With the router, also the choice of the router.
 fn answer_source(lang: Lang, turn: &Turn) -> String {
+    let method = tr_dynamic(lang, turn.trace.mode.label());
+    let method = match &turn.trace.route {
+        Some(_) => format!("{} → {method}", tr_dynamic(lang, Mode::Auto.label())),
+        None => method,
+    };
     trf(
         lang,
         "Method: {method} · LLM: {llm}",
+        &[("method", &method), ("llm", &turn.trace.llm)],
+    )
+}
+
+/// The decision of the router, for "How I found this".
+fn route_text(lang: Lang, route: &Route) -> String {
+    let why = match &route.chooser {
+        Chooser::Rules(intent) => trf(
+            lang,
+            "The code understood the question ({intent}). No LLM call was necessary to choose.",
+            &[("intent", intent)],
+        ),
+        Chooser::Llm(category) => trf(
+            lang,
+            "The fast LLM sorted the question as {category}.",
+            &[("category", &tr_dynamic(lang, category.label()))],
+        ),
+        Chooser::Fallback(reply) => trf(
+            lang,
+            "The fast LLM gave no category (it wrote: {reply}). The router used the safe choice.",
+            &[("reply", reply)],
+        ),
+    };
+    let choice = trf(
+        lang,
+        "The router chose the method {method} with the {tier} ({llm}).",
         &[
-            ("method", &tr_dynamic(lang, turn.trace.mode.label())),
-            ("llm", &turn.trace.llm),
+            ("method", &tr_dynamic(lang, route.mode.label())),
+            ("tier", &tr_dynamic(lang, route.tier.label())),
+            ("llm", &route.llm),
         ],
+    );
+    format!(
+        r#"<p><b>{}</b> {} {}</p>"#,
+        tr(lang, "Router:"),
+        esc(&why),
+        esc(&choice)
     )
 }
 
@@ -491,6 +550,8 @@ pub struct ModelOption {
     pub cloud: bool,
     /// Why we cannot use the model, for example no API key.
     pub error: Option<String>,
+    /// The role of the model in the router: "fast", "strong", or both.
+    pub router: Option<&'static str>,
 }
 
 /// A `<select>` with the models. A model with an error cannot be chosen.
@@ -501,6 +562,9 @@ pub fn model_select(lang: Lang, id: &str, name: &str, models: &[ModelOption], se
         let mut label = m.name.clone();
         if m.cloud {
             label += &format!(" ({})", tr(lang, "cloud"));
+        }
+        if let Some(role) = m.router.filter(|_| models.len() > 1) {
+            label += &format!(" · {}", tr_dynamic(lang, role));
         }
         let (disabled, help) = match &m.error {
             Some(e) => {
@@ -529,7 +593,11 @@ pub fn model_select(lang: Lang, id: &str, name: &str, models: &[ModelOption], se
             label = esc(&label)
         );
     }
-    format!(r#"<select id="{id}" name="{name}">{options}</select>"#)
+    let auto = esc(tr(
+        lang,
+        "In the automatic method, the router chooses the LLM for each question.",
+    ));
+    format!(r#"<select id="{id}" name="{name}" data-auto="{auto}">{options}</select>"#)
 }
 
 /// The models with an error, as a short note for the page.
@@ -653,7 +721,7 @@ if (sameM) {{
   l.addEventListener('change', function () {{ try {{ localStorage.setItem('model' + side, l.value); }} catch (e) {{}} }});
 }});
 {help_script}
-['A', 'B'].forEach(function (side) {{ bindHelp('m' + side, 'h' + side); }});
+['A', 'B'].forEach(function (side) {{ bindHelp('m' + side, 'h' + side); autoModel('m' + side, 'l' + side, null); }});
 function askOne(side) {{
   var q = document.getElementById('q' + side).value.trim(), out = document.getElementById('out' + side);
   if (!q) {{ out.textContent = '{no_question}'; return Promise.resolve(); }}

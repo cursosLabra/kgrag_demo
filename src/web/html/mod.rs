@@ -11,6 +11,7 @@ use crate::llm::debug::{self, ApiCall, ApiResult};
 use crate::llm::seconds;
 use crate::qa::graphrag::Search;
 use crate::qa::grounding::{self, GroundCheck};
+use crate::qa::router::{Chooser, Route};
 use crate::qa::{Mode, Turn};
 use crate::relation::Relation;
 use crate::sparql_log::{LoggedQuery, Target};

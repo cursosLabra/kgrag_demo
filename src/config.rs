@@ -23,6 +23,10 @@ pub struct Config {
     pub models: Vec<ModelSpec>,
     /// The embedding settings for the RAG method. See `EmbedConfig::from_lookup`.
     pub embed: EmbedConfig,
+    /// `ROUTER_FAST` and `ROUTER_STRONG`: the keys of the fast and the strong model of the router.
+    /// `None` uses the default. See `ModelList::set_roles`.
+    pub router_fast: Option<String>,
+    pub router_strong: Option<String>,
 }
 
 impl Config {
@@ -60,6 +64,8 @@ impl Config {
             llm,
             models,
             embed: EmbedConfig::from_lookup(&get)?,
+            router_fast: get("ROUTER_FAST").filter(|v| !v.trim().is_empty()),
+            router_strong: get("ROUTER_STRONG").filter(|v| !v.trim().is_empty()),
         })
     }
 }

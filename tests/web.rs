@@ -70,7 +70,7 @@ async fn the_chat_can_use_another_llm() {
     let (state, router) = two_model_app(&["From the first LLM."], &["From the other LLM."]);
     state.graph.add_student("Ana").unwrap();
     let (_, html) = get(&router, "/chat").await;
-    assert!(html.contains(r#"<select id="model" name="model">"#), "{html}");
+    assert!(html.contains(r#"<select id="model" name="model" data-auto="#), "{html}");
     assert!(html.contains("other (cloud)"));
     post(&router, "/chat", "question=Who+is+Ana%3F&mode=facts&model=other").await;
     let (_, html) = get(&router, "/chat").await;
@@ -80,6 +80,36 @@ async fn the_chat_can_use_another_llm() {
     post(&router, "/chat", "question=Who+is+Ana%3F&mode=facts&model=nobody").await;
     let (_, html) = get(&router, "/chat").await;
     assert!(html.contains("From the first LLM."));
+}
+
+#[tokio::test]
+async fn the_router_chooses_the_method_and_the_llm() {
+    // "fake" is local: the fast LLM. "other" is a cloud API: the strong LLM.
+    let (state, router) = two_model_app(
+        &["OPEN"],
+        &[
+            "TITLE: Ana\nSUMMARY: Ana is a student.",
+            "- [80] Ana is the only student.",
+            "All the families are small.",
+        ],
+    );
+    state.graph.add_student("Ana").unwrap();
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains(">Automatic (router)</option>"));
+    assert!(html.contains("fake · router: fast"), "{html}");
+    assert!(html.contains("other (cloud) · router: strong"));
+    assert!(html.contains("data-auto="));
+    post(
+        &router,
+        "/chat",
+        "question=What+do+the+families+have+in+common%3F&mode=auto",
+    )
+    .await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("All the families are small."), "{html}");
+    assert!(html.contains("Method: Automatic (router) → GraphRAG (communities) · LLM: other"));
+    assert!(html.contains("The fast LLM sorted the question as an open question about the class."));
+    assert!(html.contains("with the strong LLM (other)"));
 }
 
 #[tokio::test]
@@ -821,7 +851,7 @@ fn debug_app(base_url: &str, key: &str) -> Router {
     let specs = kgrag_demo::llm::model_specs(&config, lookup);
     let state = App::from_config(
         FamilyGraph::in_memory().unwrap(),
-        &specs,
+        kgrag_demo::llm::ModelList::from_specs(&specs),
         Arc::new(FakeWikidata::default()),
         true,
         Arc::new(kgrag_demo::embed::WordEmbedder),
@@ -850,7 +880,7 @@ async fn the_debug_page_shows_each_model_of_llm_models() {
     let router = debug_app(&url, "AIzaGOOD");
     let (_, html) = get(&router, "/debug").await;
     assert!(
-        html.contains(r#"<option value="ollama:qwen2.5:7b" title="Local model: the class data stays on this computer." data-help="Local model: the class data stays on this computer.">ollama / qwen2.5:7b</option>"#),
+        html.contains(r#"<option value="ollama:qwen2.5:7b" title="Local model: the class data stays on this computer." data-help="Local model: the class data stays on this computer.">ollama / qwen2.5:7b · router: strong</option>"#),
         "{html}"
     );
     // The OpenAI model has no key: it is in the list, but it cannot be chosen.

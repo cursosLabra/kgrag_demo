@@ -431,6 +431,52 @@ pub const CATALOG: &[(&str, &str)] = &[
         "¿Unir las dos personas? No se puede deshacer.",
     ),
     ("Open the page of {person}", "Abrir la página de {person}"),
+    // The router
+    ("Automatic (router)", "Automático (router)"),
+    (
+        "A router chooses the method and the LLM for each question. If the code understands the question, it uses graph first. If not, the fast LLM sorts the question: simple questions go to the fast LLM, open or difficult questions go to the strong LLM.",
+        "Un router elige el método y el LLM para cada pregunta. Si el código entiende la pregunta, usa primero el grafo. Si no, el LLM rápido clasifica la pregunta: las preguntas sencillas van al LLM rápido; las abiertas o difíciles, al LLM potente.",
+    ),
+    (
+        "In the automatic method, the router chooses the LLM for each question.",
+        "En el método automático, el router elige el LLM para cada pregunta.",
+    ),
+    ("router: fast", "router: rápido"),
+    ("router: strong", "router: potente"),
+    ("router: fast and strong", "router: rápido y potente"),
+    ("Router:", "Router:"),
+    (
+        "The code understood the question ({intent}). No LLM call was necessary to choose.",
+        "El código entendió la pregunta ({intent}). No hizo falta ninguna llamada al LLM para elegir.",
+    ),
+    (
+        "The fast LLM sorted the question as {category}.",
+        "El LLM rápido clasificó la pregunta como {category}.",
+    ),
+    (
+        "The fast LLM gave no category (it wrote: {reply}). The router used the safe choice.",
+        "El LLM rápido no dio ninguna categoría (escribió: {reply}). El router usó la opción segura.",
+    ),
+    (
+        "The router chose the method {method} with the {tier} ({llm}).",
+        "El router eligió el método {method} con el {tier} ({llm}).",
+    ),
+    ("a general question", "una pregunta general"),
+    ("a simple fact about the class", "un dato sencillo de la clase"),
+    (
+        "a difficult question about the class",
+        "una pregunta difícil sobre la clase",
+    ),
+    (
+        "an open question about the class",
+        "una pregunta abierta sobre la clase",
+    ),
+    (
+        "a question about facts of the world",
+        "una pregunta sobre datos del mundo",
+    ),
+    ("fast LLM", "LLM rápido"),
+    ("strong LLM", "LLM potente"),
     // GraphRAG
     ("GraphRAG (communities)", "GraphRAG (comunidades)"),
     (
@@ -1340,6 +1386,8 @@ mod tests {
             include_str!("qa/rag.rs"),
             include_str!("qa/wikidata.rs"),
             include_str!("qa/grounding.rs"),
+            include_str!("qa/router.rs"),
+            include_str!("qa/graphrag/mod.rs"),
         ];
         let mut missing: Vec<String> = Vec::new();
         for file in files {
