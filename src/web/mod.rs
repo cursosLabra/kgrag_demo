@@ -95,6 +95,7 @@ pub fn router(state: AppState) -> Router {
         .route("/students/{id}/graph.html", get(neighbourhood_diagram))
         .route("/people/{id}/name", post(set_name))
         .route("/people/{id}/delete", post(delete_person))
+        .route("/people/{id}/merge", post(merge_person))
         .route("/people/{id}/birthplace", get(birth_place_page).post(set_birth_place))
         .route("/people/{id}/birthplace/clear", post(clear_birth_place))
         .route("/chat", get(chat_page).post(ask))
@@ -303,7 +304,8 @@ async fn add_students(State(app): State<AppState>, Form(form): Form<NamesForm>) 
 async fn person_page(State(app): State<AppState>, lang: Lang, Path(id): Path<String>) -> WebResult<Html<String>> {
     let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
     let relatives = app.graph.relatives(&id)?;
-    Ok(Html(html::person(lang, &person, &relatives)))
+    let people = app.graph.people_with_roles()?;
+    Ok(Html(html::person(lang, &person, &relatives, &people)))
 }
 
 #[derive(Deserialize)]
@@ -361,6 +363,25 @@ async fn delete_person(
     // After we remove a student, the student page does not exist.
     let back = if form.back == id { "" } else { &form.back };
     Ok(back_to(&app, back))
+}
+
+#[derive(Deserialize)]
+struct MergeForm {
+    other: String,
+}
+
+/// Two entries of the graph are the same person. The page person stays.
+async fn merge_person(
+    State(app): State<AppState>,
+    lang: Lang,
+    Path(id): Path<String>,
+    Form(form): Form<MergeForm>,
+) -> WebResult<Html<String>> {
+    app.graph.person(&id).ok_or_else(|| not_found(&id))?;
+    app.graph.person(&form.other).ok_or_else(|| not_found(&form.other))?;
+    let report = app.graph.merge_persons(&id, &form.other)?;
+    let people = app.graph.people_with_roles()?;
+    Ok(Html(html::merged(lang, &report, &people)))
 }
 
 #[derive(Deserialize)]

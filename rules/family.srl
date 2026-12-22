@@ -11,6 +11,9 @@ PREFIX kg: <http://example.org/kg#>
 
 # 1. A sibling link goes in both directions.
 RULE { ?b kg:hasSibling ?a } WHERE { ?a kg:hasSibling ?b }
+# Two persons with the same parent are siblings (also half siblings).
+# This rule is important after a merge: two students with the same father become siblings.
+RULE { ?a kg:hasSibling ?b } WHERE { ?a kg:hasParent ?p . ?b kg:hasParent ?p . FILTER(?a != ?b) }
 
 # 2. Children, sons and daughters.
 RULE { ?p kg:hasChild ?c } WHERE { ?c kg:hasParent ?p }

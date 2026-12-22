@@ -353,6 +353,43 @@ async fn the_examples_are_only_in_the_language_of_the_page() {
 }
 
 #[tokio::test]
+async fn two_entries_of_the_same_person_can_merge() {
+    use kgrag_demo::relation::{Gender, Kind, Relation};
+    let (state, router) = app(&[]);
+    let father = Relation::new(Kind::Parent, Gender::Male);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let luis = state.graph.add_student("Luis").unwrap();
+    let juan = state.graph.add_relative(&ana, father, Some("Juan")).unwrap();
+    let other = state.graph.add_relative(&luis, father, None).unwrap();
+    // The page of Juan offers the father of Luis.
+    let (_, page) = get(&router, &format!("/people/{juan}")).await;
+    assert!(page.contains("Same person"), "{page}");
+    assert!(
+        page.contains(&format!(
+            r#"<option value="{other}">(no name): father of Luis</option>"#
+        )),
+        "{page}"
+    );
+    let (status, html) = post_body(&router, &format!("/people/{juan}/merge"), &format!("other={other}")).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains(&format!("person:{other} is now the same node as person:{juan}.")),
+        "{html}"
+    );
+    assert!(html.contains("Juan: father of Ana, father of Luis"), "{html}");
+    let relatives = state.graph.relatives(&ana).unwrap();
+    assert!(
+        relatives
+            .iter()
+            .any(|r| r.person.id == luis && r.relation.kind == Kind::Sibling)
+    );
+    // A merge with a sibling is an error.
+    let (status, html) = post_body(&router, &format!("/people/{ana}/merge"), &format!("other={luis}")).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(html.contains("They are different persons"), "{html}");
+}
+
+#[tokio::test]
 async fn the_compare_page_has_two_panels() {
     let (_, router) = app(&[]);
     let (status, html) = get(&router, "/compare").await;

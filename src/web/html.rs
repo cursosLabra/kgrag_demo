@@ -3,7 +3,7 @@
 
 use crate::chat::{Mode, Turn};
 use crate::debug::{self, ApiCall, ApiResult};
-use crate::graph::{Person, Relative, Stats, Table};
+use crate::graph::{MergeReport, Person, PersonWithRoles, Relative, Stats, Table};
 use crate::grounding::{self, GroundCheck};
 use crate::i18n::{Lang, tr, tr_dynamic, trf};
 use crate::llm::LlmConfig;
@@ -241,11 +241,147 @@ pub fn students(lang: Lang, list: &[Person]) -> String {
     )
 }
 
+/// How we show a person in a list: the name and the relations to the students.
+/// For example: "Juan: father of Ana, father of Luis".
+pub fn person_with_roles(lang: Lang, person: &Person, roles: &[(Relation, String)]) -> String {
+    let name = person.name.clone().unwrap_or_else(|| tr(lang, "(no name)").to_string());
+    let mut parts: Vec<String> = Vec::new();
+    if person.is_student {
+        parts.push(tr(lang, "student").to_string());
+    }
+    for (relation, student) in roles {
+        parts.push(trf(
+            lang,
+            "{relation} of {student}",
+            &[
+                ("relation", &relation.label_in(lang).to_lowercase()),
+                ("student", student),
+            ],
+        ));
+    }
+    if parts.is_empty() {
+        name
+    } else {
+        format!("{name}: {}", parts.join(", "))
+    }
+}
+
+/// The card to merge this person with another person of the graph.
+fn same_person_card(lang: Lang, person: &Person, people: &[PersonWithRoles]) -> String {
+    let t = |s: &'static str| tr(lang, s);
+    // A person with another gender cannot be the same person.
+    let options: String = people
+        .iter()
+        .filter(|(p, _)| p.id != person.id)
+        .filter(|(p, _)| p.gender.is_none() || person.gender.is_none() || p.gender == person.gender)
+        .map(|(p, roles)| {
+            format!(
+                r#"<option value="{}">{}</option>"#,
+                p.id,
+                esc(&person_with_roles(lang, p, roles))
+            )
+        })
+        .collect();
+    let form = if options.is_empty() {
+        format!(
+            r#"<p class="muted">{}</p>"#,
+            t("No other person can be the same person.")
+        )
+    } else {
+        format!(
+            r#"<form class="row" method="post" action="/people/{id}/merge" onsubmit="return confirm('{confirm}')">
+<select name="other">{options}</select><button>{merge}</button></form>"#,
+            id = person.id,
+            confirm = t("Merge the two persons? You cannot undo this."),
+            merge = t("Merge"),
+        )
+    };
+    format!(
+        r#"<div class="card"><h2>{title}</h2><p class="muted">{help}</p>{form}</div>"#,
+        title = t("Same person"),
+        help = t(
+            "Is this person also in the graph a second time? For example, two students have the same father. Choose the other entry and merge. This person keeps its values. The other entry adds the values that this person does not have, and all its family links."
+        ),
+    )
+}
+
+/// The page after a merge: what the graph did.
+pub fn merged(lang: Lang, report: &MergeReport, people: &[PersonWithRoles]) -> String {
+    let t = |s: &'static str| tr(lang, s);
+    let shown = |id: &str| -> String {
+        people
+            .iter()
+            .find(|(p, _)| p.id == id)
+            .map(|(p, roles)| person_with_roles(lang, p, roles))
+            .unwrap_or_else(|| id.to_string())
+    };
+    let merges: String = report
+        .merged
+        .iter()
+        .map(|(keep, removed)| {
+            format!(
+                "<li>{}</li>",
+                esc(&trf(
+                    lang,
+                    "{removed} is now the same node as {kept}.",
+                    &[
+                        ("removed", &format!("person:{removed}")),
+                        ("kept", &format!("person:{keep}"))
+                    ]
+                ))
+            )
+        })
+        .collect();
+    let dropped = if report.dropped.is_empty() {
+        String::new()
+    } else {
+        let items: String = report
+            .dropped
+            .iter()
+            .map(|(id, property, value)| {
+                format!(
+                    "<li>{}</li>",
+                    esc(&trf(
+                        lang,
+                        "We did not keep the value {value} of kg:{property} of person:{id}.",
+                        &[("value", value), ("property", property), ("id", id)]
+                    ))
+                )
+            })
+            .collect();
+        format!(
+            r#"<p>{}</p><ul>{items}</ul>"#,
+            t("The two persons had different values. We kept the values of the person that stays:")
+        )
+    };
+    page(
+        lang,
+        t("Same person"),
+        &format!(
+            r#"<h1>{title}</h1><div class="card"><p>{done}</p><ul>{merges}</ul>{dropped}
+<p class="muted">{rules}</p>
+<p><a href="/people/{id}">{open}</a> · <a href="/people/{id}/graph">{see_graph}</a></p></div>"#,
+            title = t("Same person"),
+            done = t("The graph merged these persons:"),
+            rules = t(
+                "The family rules ran again. They infer the new relations, for example: two students with the same father are siblings."
+            ),
+            id = report.kept,
+            open = esc(&trf(
+                lang,
+                "Open the page of {person}",
+                &[("person", &shown(&report.kept))]
+            )),
+            see_graph = t("See the family graph (rudof)"),
+        ),
+    )
+}
+
 /// The page of one student, with the family.
 /// The page of a person: a student or a relative.
 /// Each relative has a link to its own page. There you can add its family,
 /// for example the father of the father.
-pub fn person(lang: Lang, person: &Person, relatives: &[Relative]) -> String {
+pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[PersonWithRoles]) -> String {
     let t = |s: &'static str| tr(lang, s);
     let back = &person.id;
     let mut rows = String::new();
@@ -349,7 +485,9 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative]) -> String {
 <input name="name" placeholder="{first_optional}">
 <button>{add}</button></form>
 <p class="muted">{side_note}</p></div>
+{same_card}
 {remove_card}"#,
+            same_card = same_person_card(lang, person, people),
             id = person.id,
             place = birth_place_text(lang, person),
             all = t("All students"),

@@ -82,6 +82,22 @@ pub struct Relative {
     pub person: Person,
 }
 
+/// A person with the relations to the students, for example (father, "Ana").
+pub type PersonWithRoles = (Person, Vec<(Relation, String)>);
+
+/// What a merge of two persons did.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MergeReport {
+    /// The identifier of the person that stays.
+    pub kept: String,
+    /// The pairs (kept, removed) of all merges. The first pair is the one that the user asked.
+    /// The next pairs are parents: a person has only one father and one mother.
+    pub merged: Vec<(String, String)>,
+    /// The values that we did not keep, because the kept person has another value.
+    /// For example: `("p7", "name", "Juanito")`.
+    pub dropped: Vec<(String, String, String)>,
+}
+
 /// The result of a SPARQL query, as a simple table of text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
@@ -687,6 +703,177 @@ impl FamilyGraph {
         }
     }
 
+    // ----- Merge -----
+
+    /// All persons, with their relations to the students, for example (father, "Ana").
+    /// A student has no relation to itself in the list. Sorted by name.
+    pub fn people_with_roles(&self) -> Result<Vec<PersonWithRoles>> {
+        let mut people: Vec<PersonWithRoles> = self
+            .subjects(&rdf::TYPE.into_owned(), &kg("Person").into())
+            .iter()
+            .filter_map(|n| self.read_person(n))
+            .map(|p| (p, Vec::new()))
+            .collect();
+        for student in self.students()? {
+            for r in self.relatives(&student.id)? {
+                if let Some((_, roles)) = people.iter_mut().find(|(p, _)| p.id == r.person.id) {
+                    roles.push((r.relation, student.display_name()));
+                }
+            }
+        }
+        people.sort_by_key(|(p, _)| (p.display_name().to_lowercase(), p.id.clone()));
+        Ok(people)
+    }
+
+    /// Two persons in the graph are the same person. For example, the father of Ana and
+    /// the father of Luis. We keep `keep` and move all the facts of `other` to it.
+    ///
+    /// - A link to or from `other` becomes a link to or from `keep`.
+    /// - A name, a gender or a birth place: if `keep` has no value, it gets the value of `other`.
+    ///   If both have different values, we keep the value of `keep` and report the other value.
+    /// - A person has one father and one mother. If the merged person now has two fathers,
+    ///   these two persons are also the same. We merge them too, and so on.
+    ///
+    /// We refuse the merge if the two persons have different genders, or if the graph links
+    /// them (for example, siblings or a parent and a child). Then they are different persons.
+    /// If the merge makes a person an ancestor of itself, we undo it.
+    pub fn merge_persons(&self, keep: &str, other: &str) -> Result<MergeReport> {
+        let backup = self.to_turtle()?;
+        let mut report = MergeReport {
+            kept: keep.to_string(),
+            ..MergeReport::default()
+        };
+        let result = self.merge_all(keep, other, &mut report);
+        let result = result.and_then(|()| {
+            self.refresh_inferences()?;
+            let cycle = self.query("ASK { ?x kg:hasAncestor ?x }")?;
+            if cycle.rows.first().and_then(|r| r.first()).map(String::as_str) == Some("true") {
+                return Err(Error::new(
+                    "After this merge, a person is an ancestor of itself. We did not merge.",
+                ));
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            // Undo all the changes.
+            self.store.clear_graph(GraphNameRef::DefaultGraph)?;
+            self.load_turtle(&backup)?;
+            return Err(e);
+        }
+        self.changed()?;
+        Ok(report)
+    }
+
+    /// Merge two persons, then the parents with the same gender, as long as there are such pairs.
+    fn merge_all(&self, keep: &str, other: &str, report: &mut MergeReport) -> Result<()> {
+        let mut todo = vec![(keep.to_string(), other.to_string())];
+        while let Some((keep, other)) = todo.pop() {
+            // The parents of `keep` before the merge. In the next merges, they stay.
+            let before: Vec<String> = self
+                .linked_persons(&person_node(&keep)?, &kg("hasParent"))
+                .iter()
+                .filter_map(|p| person_id(p.as_str()).map(String::from))
+                .collect();
+            self.merge_two(&keep, &other, report)?;
+            report.merged.push((keep.clone(), other.clone()));
+            // The inferred links (for example new siblings) are necessary for the next checks.
+            self.refresh_inferences()?;
+            // The children of the merged person can now have two fathers or two mothers.
+            let node = person_node(&keep)?;
+            let mut persons = self.subjects(&kg("hasParent"), &node.clone().into());
+            persons.push(node);
+            for person in persons {
+                let parents = self.linked_persons(&person, &kg("hasParent"));
+                for gender in [Gender::Male, Gender::Female] {
+                    let same: Vec<&NamedNode> = parents
+                        .iter()
+                        .filter(|p| self.text(p, &kg("gender"), None).as_deref() == Some(gender.as_str()))
+                        .collect();
+                    if let [a, b, ..] = same.as_slice() {
+                        let (a, b) = (person_id(a.as_str()), person_id(b.as_str()));
+                        if let (Some(a), Some(b)) = (a, b) {
+                            let pair = if before.iter().any(|p| p == b) { (b, a) } else { (a, b) };
+                            todo.push((pair.0.to_string(), pair.1.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Move all the facts of `other` to `keep`, then remove `other`.
+    fn merge_two(&self, keep: &str, other: &str, report: &mut MergeReport) -> Result<()> {
+        if keep == other {
+            return Err(Error::new(
+                "A person is always the same as itself. Choose another person.",
+            ));
+        }
+        let a = self.person_node_checked(keep)?;
+        let b = self.person_node_checked(other)?;
+        let name_of = |n: &NamedNode, id: &str| {
+            self.read_person(n)
+                .map(|p| p.display_name())
+                .unwrap_or_else(|| id.to_string())
+        };
+        let (a_name, b_name) = (name_of(&a, keep), name_of(&b, other));
+        let gender = kg("gender");
+        if let (Some(x), Some(y)) = (self.text(&a, &gender, None), self.text(&b, &gender, None))
+            && x != y
+        {
+            return Err(Error::new(format!(
+                "{a_name} and {b_name} have different genders. They cannot be the same person."
+            )));
+        }
+        // A link between the two persons (declared or inferred) shows that they are different.
+        let links = self.query(&format!(
+            "SELECT DISTINCT ?p WHERE {{ {{ <{a}> ?p <{b}> }} UNION {{ <{b}> ?p <{a}> }} }}",
+            a = a.as_str(),
+            b = b.as_str()
+        ))?;
+        if let Some(row) = links.rows.first() {
+            return Err(Error::new(format!(
+                "The graph links {a_name} and {b_name} ({link}). They are different persons.",
+                link = row[0]
+            )));
+        }
+        // The facts about `other`.
+        let single = [kg("name"), kg("gender"), kg("bornIn")];
+        let facts: Vec<Quad> = self
+            .store
+            .quads_for_pattern(Some((&b).into()), None, None, Some(GraphNameRef::DefaultGraph))
+            .collect::<std::result::Result<_, _>>()?;
+        for quad in facts {
+            let predicate = NamedNode::new_unchecked(quad.predicate.as_str());
+            if single.contains(&predicate) {
+                let current = self.objects(&a, &predicate);
+                if current.is_empty() {
+                    self.add(&a, &predicate, quad.object.clone())?;
+                } else if !current.contains(&quad.object) {
+                    report.dropped.push((
+                        other.to_string(),
+                        predicate.as_str().trim_start_matches(KG).to_string(),
+                        short_term(&quad.object),
+                    ));
+                }
+            } else {
+                self.add(&a, &predicate, quad.object.clone())?;
+            }
+        }
+        // The links to `other`.
+        let as_object: Term = b.clone().into();
+        let links: Vec<Quad> = self
+            .store
+            .quads_for_pattern(None, None, Some((&as_object).into()), Some(GraphNameRef::DefaultGraph))
+            .collect::<std::result::Result<_, _>>()?;
+        for quad in links {
+            if let NamedOrBlankNode::NamedNode(subject) = &quad.subject {
+                self.add(subject, &NamedNode::new_unchecked(quad.predicate.as_str()), a.clone())?;
+            }
+        }
+        self.remove_node(&b)
+    }
+
     // ----- Regions -----
 
     /// Store the hierarchy of places from Wikidata as `kg:locatedIn` links.
@@ -1028,6 +1215,123 @@ mod tests {
     use super::*;
     use crate::relation::{Gender::*, Kind::*};
     use crate::wikidata::WD_ENTITY;
+
+    fn father() -> Relation {
+        Relation::new(Kind::Parent, Gender::Male)
+    }
+
+    fn mother() -> Relation {
+        Relation::new(Kind::Parent, Gender::Female)
+    }
+
+    fn ask(g: &FamilyGraph, query: &str) -> bool {
+        g.query(query).unwrap().rows[0][0] == "true"
+    }
+
+    /// Ana and Luis are students. The father of Ana is Juan, born in Madrid.
+    /// The father of Luis has no name, but he was born in Lima. Both fathers have a mother.
+    fn two_families() -> (FamilyGraph, [String; 6]) {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        let luis = g.add_student("Luis").unwrap();
+        let juan = g.add_relative(&ana, father(), Some("Juan")).unwrap();
+        let other = g.add_relative(&luis, father(), None).unwrap();
+        g.set_birth_place(&juan, &crate::fakes::madrid()).unwrap();
+        g.set_birth_place(&other, &crate::fakes::lima()).unwrap();
+        let rosa = g.add_relative(&juan, mother(), Some("Rosa")).unwrap();
+        let rosi = g.add_relative(&other, mother(), Some("Rosi")).unwrap();
+        (g, [ana, luis, juan, other, rosa, rosi])
+    }
+
+    #[test]
+    fn two_persons_become_one_and_the_rules_find_new_siblings() {
+        let (g, [ana, luis, juan, other, rosa, rosi]) = two_families();
+        assert!(!ask(
+            &g,
+            "ASK { ?a kg:name 'Ana' ; kg:hasSibling ?b . ?b kg:name 'Luis' }"
+        ));
+        let report = g.merge_persons(&juan, &other).unwrap();
+        // The mothers of the two fathers are also the same person.
+        assert_eq!(
+            report.merged,
+            [(juan.clone(), other.clone()), (rosa.clone(), rosi.clone())]
+        );
+        // Juan keeps his name and his birth place. The other values are in the report.
+        assert_eq!(
+            report.dropped,
+            [
+                (other.clone(), "bornIn".to_string(), "wd:Q2868".to_string()),
+                (rosi.clone(), "name".to_string(), "Rosi".to_string()),
+            ]
+        );
+        assert!(g.person(&other).is_none() && g.person(&rosi).is_none());
+        let father_of_luis: Vec<String> = g
+            .relatives(&luis)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.relation.kind == Kind::Parent)
+            .map(|r| r.person.id)
+            .collect();
+        assert_eq!(father_of_luis, std::slice::from_ref(&juan));
+        // The new rule: two persons with the same parent are siblings.
+        assert!(ask(
+            &g,
+            "ASK { ?a kg:name 'Ana' ; kg:hasSibling ?b . ?b kg:name 'Luis' }"
+        ));
+        assert!(ask(
+            &g,
+            "ASK { ?l kg:name 'Luis' ; kg:hasGrandparent ?r . ?r kg:name 'Rosa' }"
+        ));
+        let _ = ana;
+    }
+
+    #[test]
+    fn a_name_of_the_other_person_fills_an_empty_name() {
+        let (g, [_, _, juan, other, ..]) = two_families();
+        g.merge_persons(&other, &juan).unwrap();
+        assert_eq!(g.person(&other).unwrap().name.as_deref(), Some("Juan"));
+    }
+
+    #[test]
+    fn different_persons_cannot_merge() {
+        let (g, [ana, luis, juan, _, rosa, _]) = two_families();
+        let e = |a: &str, b: &str| g.merge_persons(a, b).unwrap_err().0;
+        assert!(e(&juan, &rosa).contains("different genders"));
+        assert!(e(&ana, &ana).contains("same as itself"));
+        // A parent and a child, or two siblings, are linked in the graph.
+        assert!(
+            e(&ana, &rosa).contains("They are different persons"),
+            "{}",
+            e(&ana, &rosa)
+        );
+        let eva = g
+            .add_relative(&ana, Relation::new(Kind::Sibling, Gender::Female), Some("Eva"))
+            .unwrap();
+        assert!(e(&ana, &eva).contains("kg:hasSibling"));
+        assert!(e(&luis, "p999").contains("no person"));
+    }
+
+    #[test]
+    fn a_failed_merge_changes_nothing() {
+        let (g, [_, _, juan, other, rosa, rosi]) = two_families();
+        // The two mothers are sisters. Thus they are different persons, and the fathers too.
+        g.add_relative(&rosa, Relation::new(Kind::Sibling, Gender::Female), None)
+            .unwrap();
+        g.store
+            .insert(&Quad::new(
+                person_node(&rosa).unwrap(),
+                kg("hasSibling"),
+                person_node(&rosi).unwrap(),
+                GraphNameRef::DefaultGraph,
+            ))
+            .unwrap();
+        g.refresh_inferences().unwrap();
+        let before = g.to_turtle().unwrap();
+        let e = g.merge_persons(&juan, &other).unwrap_err();
+        assert!(e.0.contains("They are different persons"), "{}", e.0);
+        assert_eq!(g.to_turtle().unwrap(), before);
+        assert!(g.person(&other).is_some());
+    }
 
     fn spain() -> Place {
         Place {

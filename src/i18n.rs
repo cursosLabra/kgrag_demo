@@ -437,6 +437,40 @@ pub const CATALOG: &[(&str, &str)] = &[
         "El LLM corrige la consulta para Wikidata",
     ),
     ("Wikidata runs the query", "Wikidata ejecuta la consulta"),
+    // Merge two persons
+    (
+        "No other person can be the same person.",
+        "Ninguna otra persona puede ser la misma persona.",
+    ),
+    (
+        "Merge the two persons? You cannot undo this.",
+        "¿Unir las dos personas? No se puede deshacer.",
+    ),
+    ("Merge", "Unir"),
+    ("Open the page of {person}", "Abrir la página de {person}"),
+    ("Same person", "La misma persona"),
+    (
+        "Is this person also in the graph a second time? For example, two students have the same father. Choose the other entry and merge. This person keeps its values. The other entry adds the values that this person does not have, and all its family links.",
+        "¿Esta persona está dos veces en el grafo? Por ejemplo, dos estudiantes tienen el mismo padre. Elige la otra entrada y únelas. Esta persona conserva sus valores. La otra entrada añade los valores que esta persona no tiene, y todos sus enlaces familiares.",
+    ),
+    (
+        "The two persons had different values. We kept the values of the person that stays:",
+        "Las dos personas tenían valores distintos. Conservamos los valores de la persona que queda:",
+    ),
+    ("The graph merged these persons:", "El grafo unió estas personas:"),
+    (
+        "The family rules ran again. They infer the new relations, for example: two students with the same father are siblings.",
+        "Las reglas familiares se ejecutaron otra vez. Infieren las nuevas relaciones, por ejemplo: dos estudiantes con el mismo padre son hermanos.",
+    ),
+    ("{relation} of {student}", "{relation} de {student}"),
+    (
+        "{removed} is now the same node as {kept}.",
+        "{removed} ahora es el mismo nodo que {kept}.",
+    ),
+    (
+        "We did not keep the value {value} of kg:{property} of person:{id}.",
+        "No conservamos el valor {value} de kg:{property} de person:{id}.",
+    ),
     // The grounding phase
     (
         "The answer had no facts that the code can check.",

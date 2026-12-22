@@ -142,6 +142,33 @@ Rules:
 - The chat also knows these links. The facts text has the part "OTHER FAMILY LINKS".
 - If you remove a relative, the demo also removes relatives that have no more links.
 
+## The same person two times: merge
+
+Sometimes one person is in the graph two times.
+For example, Ana and Luis are siblings. A teacher adds the father of Ana and the father of Luis.
+Now the graph has two fathers, but they are the same person.
+
+To fix this, open the page of one of the two persons. The card "Same person" lists the other
+persons of the graph, with their relations to the students, for example "Juan: father of Ana".
+Choose the other entry and click "Merge".
+
+What the merge does:
+- All the links of the other entry go to this person. For example, Luis now has the father Juan.
+- A value that this person does not have (name, gender, birth place) comes from the other entry.
+  If both have a different value, this person keeps its value. The result page lists the other value.
+- A person has only one father and one mother. If the merged person now has two mothers,
+  these two mothers are also the same person. The graph merges them too, and so on.
+- The family rules run again. A rule infers that two persons with the same parent are siblings.
+  Thus Ana and Luis are now siblings, and they have the same grandparents, uncles and aunts.
+
+The graph refuses the merge, and changes nothing, if:
+- the two persons have different genders;
+- the graph links the two persons, for example as siblings or as a parent and a child
+  (declared or inferred links);
+- after the merge, a person is an ancestor of itself.
+
+A merge cannot be undone. Make a copy of `data/graph.ttl` first.
+
 ## Birth places and Wikidata
 
 On the student page, click "change" next to a birth place.
@@ -817,6 +844,7 @@ The rules are in `rules/family.srl`. An example:
 ```sparql
 PREFIX kg: <http://example.org/kg#>
 RULE { ?x kg:hasFather ?p } WHERE { ?x kg:hasParent ?p . ?p kg:gender "male" }
+RULE { ?a kg:hasSibling ?b } WHERE { ?a kg:hasParent ?p . ?b kg:hasParent ?p . FILTER(?a != ?b) }
 RULE { ?x kg:hasUncleOrAunt ?u } WHERE { ?x kg:hasParent ?p . ?p kg:hasSibling ?u }
 RULE { ?x kg:hasAunt ?u } WHERE { ?x kg:hasUncleOrAunt ?u . ?u kg:gender "female" }
 RULE { ?x kg:hasAncestor ?z } WHERE { ?x kg:hasParent ?y . ?y kg:hasAncestor ?z }
