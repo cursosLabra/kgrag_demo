@@ -157,6 +157,17 @@ impl PlaceService for FakeWikidata {
         }
     }
 
+    async fn sparql(&self, query: &str) -> Result<crate::graph::Table> {
+        if query.contains("wd:Q2807") {
+            Ok(crate::graph::Table {
+                columns: vec!["name".into()],
+                rows: vec![vec!["Madrid".into()]],
+            })
+        } else {
+            Err(Error::new("The fake Wikidata knows only queries about wd:Q2807."))
+        }
+    }
+
     async fn hierarchy(&self, qids: &[String]) -> Result<Hierarchy> {
         self.hierarchy_calls.fetch_add(1, Ordering::SeqCst);
         let all = fake_hierarchy();

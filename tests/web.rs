@@ -720,3 +720,71 @@ async fn the_family_graph_shows_the_inferred_links_or_only_the_declared_links() 
     let (status, _) = get(&router, &format!("/students/{ana}/graph.html?depth=1&view=declared")).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// Encode a text for a URL, for the tests.
+fn enc(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_sparql_page_runs_a_query_on_the_inferred_or_the_declared_facts() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=grandmother-mother-side&name=Lola",
+    )
+    .await;
+    let query = enc("SELECT ?g WHERE { ?s kg:hasGrandmother/kg:name ?g }");
+
+    let (status, html) = get(&router, &format!("/sparql?target=graph&query={query}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("<td>Lola</td>"), "{html}");
+    assert!(html.contains("1 results in"));
+
+    // The stored facts have no kg:hasGrandmother. Only the rules add it.
+    let (_, html) = get(&router, &format!("/sparql?target=declared&query={query}")).await;
+    assert!(!html.contains("<td>Lola</td>"));
+    assert!(html.contains(r#"<option value="declared" selected>"#));
+
+    // An error is shown on the page.
+    let (_, html) = get(&router, &format!("/sparql?query={}", enc("SELECT WHERE {"))).await;
+    assert!(html.contains(r#"class="error""#), "{html}");
+}
+
+#[tokio::test]
+async fn the_sparql_page_can_ask_wikidata() {
+    let (_, router) = app(&[]);
+    let query = enc("SELECT ?name WHERE { wd:Q2807 rdfs:label ?name }");
+    let (_, html) = get(&router, &format!("/sparql?target=wikidata&query={query}")).await;
+    assert!(html.contains("<td>Madrid</td>"), "{html}");
+}
+
+#[tokio::test]
+async fn the_sparql_page_shows_the_queries_of_the_chat() {
+    let llm_query = "```sparql\nSELECT ?name WHERE { ?s a kg:Student ; kg:name ?name }\n```";
+    let (state, router) = app(&[llm_query, "The student is Ana."]);
+    state.graph.add_student("Ana").unwrap();
+    let (_, html) = get(&router, "/sparql").await;
+    assert!(html.contains("The system has run no query yet."));
+    post(&router, "/chat", "question=Who+is+in+the+class%3F").await;
+
+    let (_, html) = get(&router, "/sparql").await;
+    assert!(html.contains("Chat: the query of the LLM"), "{html}");
+    assert!(html.contains("1 results"));
+    assert!(html.contains("SELECT ?name WHERE { ?s a kg:Student ; kg:name ?name }"));
+    // The link opens the same query in the editor.
+    let link = format!(
+        "/sparql?target=graph&query={}",
+        enc("SELECT ?name WHERE { ?s a kg:Student ; kg:name ?name }")
+    );
+    assert!(html.contains(&link), "{html}");
+    let (_, html) = get(&router, "/sparql?lang=es").await;
+    assert!(html.contains("Chat: la consulta del LLM"));
+}

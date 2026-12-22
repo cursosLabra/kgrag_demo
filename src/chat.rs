@@ -621,7 +621,12 @@ impl ChatEngine {
             };
             trace.sparql = Some(query.clone());
             let step_start = Instant::now();
-            match self.graph.query(&query) {
+            let source = if attempt == 0 {
+                "Chat: the query of the LLM"
+            } else {
+                "Chat: the corrected query of the LLM"
+            };
+            match self.graph.query_logged(source, &query) {
                 Ok(table) => {
                     trace.time(
                         "Oxigraph runs the query",

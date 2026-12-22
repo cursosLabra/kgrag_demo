@@ -628,6 +628,68 @@ pub const CATALOG: &[(&str, &str)] = &[
         "You see only the declared links: the facts in the data file.",
         "Ves solo los enlaces declarados: los hechos del fichero de datos.",
     ),
+    // SPARQL page
+    (
+        "More options and the queries of the system: SPARQL page",
+        "Más opciones y las consultas del sistema: página SPARQL",
+    ),
+    (
+        "Class graph (declared and inferred)",
+        "Grafo de la clase (declarados e inferidos)",
+    ),
+    ("Class graph (only declared)", "Grafo de la clase (solo declarados)"),
+    ("Wikidata Query Service", "Servicio de consultas de Wikidata"),
+    ("{n} results in {s}.", "{n} resultados en {s}."),
+    ("{n} results", "{n} resultados"),
+    (
+        "Students and their birth places",
+        "Estudiantes y sus lugares de nacimiento",
+    ),
+    (
+        "Grandparents (an inferred property)",
+        "Abuelos (una propiedad inferida)",
+    ),
+    (
+        "The same query with only the declared facts (no results)",
+        "La misma consulta con solo los hechos declarados (sin resultados)",
+    ),
+    (
+        "Grandparents with a property path (only declared facts)",
+        "Abuelos con una ruta de propiedades (solo hechos declarados)",
+    ),
+    (
+        "The regions of Madrid (the Wikidata query of the system)",
+        "Las regiones de Madrid (la consulta a Wikidata del sistema)",
+    ),
+    ("Show the query", "Ver la consulta"),
+    ("Open in the editor", "Abrir en el editor"),
+    (
+        "The system has run no query yet. Ask a question in the chat.",
+        "El sistema aún no ha hecho ninguna consulta. Haz una pregunta en el chat.",
+    ),
+    ("Run on", "Ejecutar en"),
+    (
+        "Queries on Wikidata go to query.wikidata.org. Write the PREFIX lines that Wikidata does not know. Wikidata limits the number of queries.",
+        "Las consultas a Wikidata van a query.wikidata.org. Escribe las líneas PREFIX que Wikidata no conoce. Wikidata limita el número de consultas.",
+    ),
+    ("Examples", "Ejemplos"),
+    ("The queries of the system", "Las consultas del sistema"),
+    (
+        "The last SPARQL queries that the chat and the Wikidata steps ran. The newest first.",
+        "Las últimas consultas SPARQL que hicieron el chat y los pasos de Wikidata. Primero las más nuevas.",
+    ),
+    ("Source", "Origen"),
+    ("Query", "Consulta"),
+    ("Chat: the query of the LLM", "Chat: la consulta del LLM"),
+    (
+        "Chat: the corrected query of the LLM",
+        "Chat: la consulta corregida del LLM",
+    ),
+    ("Regions of the birth places", "Regiones de los lugares de nacimiento"),
+    (
+        "Strict check: the regions of a place",
+        "Comprobación estricta: las regiones de un lugar",
+    ),
 ];
 
 #[cfg(test)]

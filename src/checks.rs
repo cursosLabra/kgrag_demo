@@ -12,7 +12,8 @@
 use crate::error::Result;
 use crate::graph::{FamilyGraph, normalize};
 use crate::i18n::{Lang, tr, trf};
-use crate::wikidata::{Hierarchy, Place, PlaceService};
+use crate::sparql_log::{LoggedQuery, Target};
+use crate::wikidata::{Hierarchy, Place, PlaceService, hierarchy_query};
 
 /// Get the regions of the birth places that have none yet, and store them in the graph.
 /// Return the number of places that we asked Wikidata about.
@@ -27,8 +28,27 @@ pub async fn add_missing_regions(graph: &FamilyGraph, places: &dyn PlaceService)
 
 /// Get the regions of these places (Wikidata identifiers) and store them in the graph.
 pub async fn add_regions(graph: &FamilyGraph, places: &dyn PlaceService, qids: &[String]) -> Result<()> {
-    let hierarchy = places.hierarchy(qids).await?;
+    let hierarchy = logged_hierarchy(graph, places, qids, "Regions of the birth places").await?;
     graph.add_hierarchy(&hierarchy)
+}
+
+/// Ask Wikidata for the regions of some places, and put the query in the log of the graph.
+async fn logged_hierarchy(
+    graph: &FamilyGraph,
+    places: &dyn PlaceService,
+    qids: &[String],
+    source: &'static str,
+) -> Result<Hierarchy> {
+    let started = std::time::Instant::now();
+    let result = places.hierarchy(qids).await;
+    graph.query_log().record(LoggedQuery {
+        source,
+        target: Target::Wikidata,
+        query: hierarchy_query(qids),
+        ms: started.elapsed().as_millis() as u64,
+        outcome: result.as_ref().map(|h| h.places.len()).map_err(|e| e.0.clone()),
+    });
+    result
 }
 
 /// A fact that we can check.
@@ -231,7 +251,13 @@ impl Chain {
 /// If Wikidata does not answer, use the copy in the graph.
 async fn chain(graph: &FamilyGraph, places: &dyn PlaceService, place: &Place) -> Chain {
     if let Some(qid) = place.qid()
-        && let Ok(h) = places.hierarchy(&[qid.to_string()]).await
+        && let Ok(h) = logged_hierarchy(
+            graph,
+            places,
+            &[qid.to_string()],
+            "Strict check: the regions of a place",
+        )
+        .await
     {
         let ancestors = h
             .ancestors(qid)

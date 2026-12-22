@@ -22,6 +22,7 @@
 use crate::error::{Error, Result};
 use crate::relation::{Gender, Kind, Relation, Side};
 use crate::rules::{self, FAMILY_RULES, INFERRED_GRAPH};
+use crate::sparql_log::{LoggedQuery, QueryLog, Target};
 use crate::wikidata::{Hierarchy, Place, ancestors_in_order, qid_from_iri};
 use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use oxigraph::model::vocab::{rdf, rdfs};
@@ -124,6 +125,8 @@ pub struct FamilyGraph {
     next_id: Arc<AtomicU64>,
     /// The compiled family rules.
     rules: Arc<RuleSetIR>,
+    /// The SPARQL queries that the system ran.
+    log: QueryLog,
 }
 
 impl FamilyGraph {
@@ -134,6 +137,7 @@ impl FamilyGraph {
             file: None,
             next_id: Arc::new(AtomicU64::new(1)),
             rules: Arc::new(rules::compile(FAMILY_RULES)?),
+            log: QueryLog::default(),
         })
     }
 
@@ -750,9 +754,34 @@ impl FamilyGraph {
 
     // ----- Queries -----
 
+    /// The log of the SPARQL queries that the system ran.
+    pub fn query_log(&self) -> &QueryLog {
+        &self.log
+    }
+
+    /// Run a query and put it in the log. `source` tells which part of the system runs it.
+    pub fn query_logged(&self, source: &'static str, sparql: &str) -> Result<Table> {
+        let started = std::time::Instant::now();
+        let result = self.query(sparql);
+        self.log.record(LoggedQuery {
+            source,
+            target: Target::Graph,
+            query: sparql.to_string(),
+            ms: started.elapsed().as_millis() as u64,
+            outcome: result.as_ref().map(|t| t.rows.len()).map_err(|e| e.0.clone()),
+        });
+        result
+    }
+
+    /// Run a SPARQL query on the stored facts and the inferred triples.
+    pub fn query(&self, sparql: &str) -> Result<Table> {
+        self.query_with(sparql, true)
+    }
+
     /// Run a SPARQL query (SELECT, ASK or CONSTRUCT). The query cannot change the graph.
     /// The query can use the prefixes in `PREFIXES` with no declaration.
-    pub fn query(&self, sparql: &str) -> Result<Table> {
+    /// With `inferred` false, the query sees only the stored facts.
+    pub fn query_with(&self, sparql: &str, inferred: bool) -> Result<Table> {
         let mut evaluator = SparqlEvaluator::new();
         for (name, iri) in PREFIXES {
             evaluator = evaluator
@@ -761,10 +790,11 @@ impl FamilyGraph {
         }
         let mut query = evaluator.parse_query(sparql)?;
         // The query sees the stored facts and the inferred triples.
-        query.dataset_mut().set_default_graph(vec![
-            GraphName::DefaultGraph,
-            NamedNode::new_unchecked(INFERRED_GRAPH).into(),
-        ]);
+        let mut graphs = vec![GraphName::DefaultGraph];
+        if inferred {
+            graphs.push(NamedNode::new_unchecked(INFERRED_GRAPH).into());
+        }
+        query.dataset_mut().set_default_graph(graphs);
         let results = query.on_store(&self.store).execute()?;
         let mut table = Table::default();
         match results {

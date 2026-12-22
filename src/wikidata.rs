@@ -5,6 +5,7 @@
 //! Later the chat can get more facts about the place from Wikidata.
 
 use crate::error::{Error, Result};
+use crate::graph::{MAX_ROWS, Table, shorten};
 use crate::i18n::Lang;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -147,6 +148,10 @@ pub trait PlaceService: Send + Sync {
     async fn place(&self, qid: &str) -> Result<Place>;
     /// Get the larger places that contain these places: province, region, country, continent.
     async fn hierarchy(&self, qids: &[String]) -> Result<Hierarchy>;
+    /// Run any SPARQL query on the Wikidata Query Service. The SPARQL page uses it.
+    async fn sparql(&self, _query: &str) -> Result<Table> {
+        Err(Error::new("Wikidata is off."))
+    }
 }
 
 /// The places that contain other places, as Wikidata tells.
@@ -253,6 +258,43 @@ pub fn parse_hierarchy(json: &Value) -> Hierarchy {
         }
     }
     hierarchy
+}
+
+/// Read the JSON results of any SPARQL query as a table of text.
+pub fn parse_sparql_table(json: &Value) -> Table {
+    if let Some(answer) = json["boolean"].as_bool() {
+        return Table {
+            columns: vec!["answer".to_string()],
+            rows: vec![vec![answer.to_string()]],
+        };
+    }
+    let columns: Vec<String> = json["head"]["vars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    let rows = json["results"]["bindings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_ROWS)
+        .map(|row| {
+            columns
+                .iter()
+                .map(|c| {
+                    let cell = &row[c.as_str()];
+                    let value = cell["value"].as_str().unwrap_or_default();
+                    if cell["type"] == "uri" {
+                        shorten(value)
+                    } else {
+                        value.to_string()
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Table { columns, rows }
 }
 
 /// Return `true` if the text is a Wikidata item identifier like `Q42`.
@@ -529,6 +571,14 @@ impl PlaceService for WikidataClient {
             .await?;
         Ok(parse_hierarchy(&json))
     }
+
+    async fn sparql(&self, query: &str) -> Result<Table> {
+        let params = [("query", query), ("format", "json")];
+        let json = self
+            .get_json(&self.sparql, &params, Some("application/sparql-results+json"))
+            .await?;
+        Ok(parse_sparql_table(&json))
+    }
 }
 
 /// A place service that does not use the network.
@@ -696,5 +746,23 @@ mod tests {
         assert_eq!(retry_after(Some("0")), Duration::from_secs(1));
         assert_eq!(retry_after(None), DEFAULT_PAUSE);
         assert_eq!(retry_after(Some("Wed, 21 Oct 2026 07:28:00 GMT")), DEFAULT_PAUSE);
+    }
+
+    #[test]
+    fn we_read_any_sparql_result_as_a_table() {
+        let json = serde_json::json!({
+            "head": {"vars": ["place", "name"]},
+            "results": {"bindings": [
+                {"place": {"type": "uri", "value": "http://www.wikidata.org/entity/Q2807"},
+                 "name": {"type": "literal", "value": "Madrid", "xml:lang": "es"}},
+                {"place": {"type": "uri", "value": "http://www.wikidata.org/entity/Q8717"}}
+            ]}
+        });
+        let table = parse_sparql_table(&json);
+        assert_eq!(table.columns, vec!["place", "name"]);
+        assert_eq!(table.rows[0], vec!["wd:Q2807", "Madrid"]);
+        assert_eq!(table.rows[1], vec!["wd:Q8717", ""]);
+        let ask = parse_sparql_table(&serde_json::json!({"head": {}, "boolean": true}));
+        assert_eq!(ask.rows, vec![vec!["true".to_string()]]);
     }
 }

@@ -76,6 +76,7 @@ These persons are not real.
 | `/compare`  | Ask two questions side by side. Compare the answers.         |
 | `/graph`    | Run SPARQL queries. See all the data as Turtle.              |
 | `/rules`    | See the family rules and the inferred triples.               |
+| `/sparql`   | Run SPARQL queries. See the queries that the system ran.     |
 
 ## Languages: English and Spanish
 
@@ -661,6 +662,25 @@ Notes:
   A test checks that the rules compile.
 - SPARQL 1.2 RL is a draft. The syntax can change in a new version of rudof.
 
+## The SPARQL page
+
+The page `/sparql` has three parts.
+
+1. An editor. Choose where the query runs:
+   - The class graph with the declared facts and the inferred triples (the default).
+   - The class graph with only the declared facts. Thus you can compare the two.
+   - The Wikidata Query Service. The demo sends the query with the same rules as other Wikidata requests:
+     a contact in the User-Agent, one request at a time, and a cache.
+2. Examples. Each example opens in the editor.
+3. The queries of the system. The last 30 SPARQL queries that the system ran:
+   - The query that the LLM wrote in the chat, and the corrected query after an error.
+   - The Wikidata queries for the regions of the birth places, also in the strict checks.
+
+   For each query, the page shows the source, the time, and the number of results or the error.
+   "Open in the editor" runs the same query again. Thus you can change it and see what happens.
+
+The log is only in memory. It starts empty when the server starts.
+
 ## SPARQL examples
 
 Try these queries on the `/graph` page.
@@ -733,6 +753,7 @@ cargo test
 | `src/graph.rs`        | The family Knowledge Graph in Oxigraph.                |
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
 | `src/rules.rs`        | The inference with the family rules (rudof_rl).        |
+| `src/sparql_log.rs`   | The log of the SPARQL queries of the system.           |
 | `rules/family.srl`    | The family rules in SPARQL 1.2 RL.                     |
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
 | `src/llm.rs`          | The `Llm` trait and the Ollama, OpenAI and Anthropic clients. |

@@ -9,6 +9,7 @@ use crate::graph::{FamilyGraph, is_person_id};
 use crate::i18n::{self, Lang, tr_dynamic};
 use crate::llm::{Llm, LlmConfig};
 use crate::relation::Relation;
+use crate::sparql_log::Target;
 use crate::viz::{self, DiagramOptions};
 use crate::wikidata::{Place, PlaceService};
 use axum::Router;
@@ -101,6 +102,7 @@ pub fn router(state: AppState) -> Router {
         .route("/lang/{code}", get(change_language))
         .route("/debug", get(debug_page).post(debug_send))
         .route("/rules", get(rules_page))
+        .route("/sparql", get(sparql_page))
         .layer(middleware::from_fn(languages))
         .with_state(state)
 }
@@ -548,6 +550,46 @@ async fn reset_chat(State(app): State<AppState>) -> Redirect {
 #[derive(Deserialize)]
 struct GraphQuery {
     query: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SparqlQuery {
+    query: Option<String>,
+    #[serde(default)]
+    target: String,
+}
+
+/// The SPARQL page. It runs a query on the class graph or on Wikidata,
+/// and shows the queries that the system ran.
+async fn sparql_page(State(app): State<AppState>, lang: Lang, Query(q): Query<SparqlQuery>) -> Html<String> {
+    let target = Target::from_key(&q.target);
+    let query = q.query.unwrap_or_default();
+    let started = std::time::Instant::now();
+    let result = if query.trim().is_empty() {
+        None
+    } else {
+        Some(match target {
+            Target::Graph => app.graph.query_with(&query, true),
+            Target::Declared => app.graph.query_with(&query, false),
+            Target::Wikidata => app.places.sparql(&query).await,
+        })
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    let shown = result
+        .as_ref()
+        .map(|r| r.as_ref().map(|t| (t, ms)).map_err(|e| e.0.as_str()));
+    let query = if query.trim().is_empty() {
+        html::DEFAULT_QUERY.to_string()
+    } else {
+        query
+    };
+    Html(html::sparql(
+        lang,
+        &query,
+        target,
+        shown,
+        &app.graph.query_log().recent(),
+    ))
 }
 
 async fn rules_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
