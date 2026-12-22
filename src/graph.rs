@@ -24,7 +24,7 @@
 
 use crate::error::{Error, Result};
 use crate::relation::{Gender, Kind, Relation, Side};
-use crate::rules::{self, FAMILY_RULES, INFERRED_GRAPH};
+use crate::rules::{self, INFERRED_GRAPH};
 use crate::sparql_log::{LoggedQuery, QueryLog, Target};
 use crate::wikidata::{Hierarchy, Place, ancestors_in_order, qid_from_iri};
 use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
@@ -187,7 +187,7 @@ impl FamilyGraph {
             store: Store::new()?,
             file: None,
             next_id: Arc::new(AtomicU64::new(1)),
-            rules: Arc::new(rules::compile(FAMILY_RULES)?),
+            rules: Arc::new(rules::compile(rules::all_rules())?),
             log: QueryLog::default(),
         })
     }

@@ -1494,7 +1494,7 @@ fn url_encode(text: &str) -> String {
 }
 
 /// The page with the family rules (SPARQL 1.2 RL) and the inferred triples.
-pub fn rules(lang: Lang, rules_text: &str, counts: &[(String, usize)]) -> String {
+pub fn rules(lang: Lang, ontology: &str, rules_text: &str, counts: &[(String, usize)]) -> String {
     let t = |s: &'static str| tr(lang, s);
     let mut rows = String::new();
     for (property, count) in counts {
@@ -1523,9 +1523,19 @@ pub fn rules(lang: Lang, rules_text: &str, counts: &[(String, usize)]) -> String
 <div class="card"><h2>{inferred_t}</h2>
 <div class="scroll"><table><tr><th>{property_t}</th><th>{triples_t}</th><th></th></tr>{rows}</table></div>
 <p class="muted">{graph_note}</p></div>
+<div class="card"><h2>{ontology_t}</h2><p>{ontology_note}</p><p><a href="/ontology.ttl">ontology.ttl</a></p>
+<details><summary>{show}</summary><pre>{ontology}</pre></details></div>
 <div class="card"><h2>{rules_t}</h2><p class="muted">{file_note}</p><pre>{rules}</pre></div>"#,
+            ontology_t = t("The OWL ontology"),
+            ontology_note = t(
+                "The file ontology/family.ttl defines the classes and the properties, with mappings to schema.org. Some axioms are rules, for example a symmetric property, an inverse property or a property chain. The program translates these axioms to SPARQL 1.2 RL rules. The other rules (a test on the gender, or FILTER) are in rules/family.srl."
+            ),
+            show = t("Show the ontology"),
+            ontology = esc(ontology),
             title = t("Family rules"),
-            intro1 = t("The graph stores only three basic links: kg:hasParent, kg:hasSibling and kg:gender."),
+            intro1 = t(
+                "The graph stores only a few basic links: kg:hasParent, kg:hasSibling, kg:gender, kg:enrolledIn and kg:teacher."
+            ),
             intro2 = t(
                 "Rules in SPARQL 1.2 RL infer the other relations, for example kg:hasGrandfather, kg:hasAunt and kg:hasCousin. The rudof engine runs the rules after each change."
             ),
@@ -1537,7 +1547,9 @@ pub fn rules(lang: Lang, rules_text: &str, counts: &[(String, usize)]) -> String
             triples_t = t("Triples"),
             graph_note = t("The Turtle text on the Graph page shows only the stored facts."),
             rules_t = t("The rules"),
-            file_note = t("The file rules/family.srl. It is part of the program. Change it and run cargo run again."),
+            file_note = t(
+                "First the rules from the OWL axioms, then the rules of the file rules/family.srl. Both files are part of the program. Change them and run cargo run again."
+            ),
             rules = esc(rules_text),
         ),
     )

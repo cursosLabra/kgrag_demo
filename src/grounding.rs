@@ -761,6 +761,16 @@ impl ChatEngine {
     /// Explain why the graph has a triple: the class declared it, or a family rule inferred it.
     /// For an inferred triple, the explanation shows the rule and the facts that the rule used.
     fn why(&self, s: &str, property: &str, o: &str, depth: usize, lang: Lang) -> Vec<Step> {
+        self.why_path(s, property, o, depth, lang, &[])
+    }
+
+    /// `path` has the properties that the explanation already explains.
+    /// We do not use a rule with one of them in its body: this stops circles,
+    /// for example hasGrandparent from hasGrandmother, and hasGrandmother from hasGrandparent.
+    fn why_path(&self, s: &str, property: &str, o: &str, depth: usize, lang: Lang, path: &[&str]) -> Vec<Step> {
+        let mut path = path.to_vec();
+        path.push(property);
+        let path = path.as_slice();
         let label = |iri: &str| self.label(iri);
         let triple = format!("{} kg:{property} {}", label(s), label(o));
         let declared = ask(&self
@@ -780,7 +790,19 @@ impl ChatEngine {
                 depth,
             }];
         }
-        for rule in rules_for(property) {
+        // First the rules that define the property (a chain, or a test on a value).
+        // The rules with one pattern (a sub-property, an inverse) come last.
+        let mut rules = rules_for(property);
+        rules.sort_by_key(|r| !r.body.contains(" . "));
+        for rule in rules {
+            let uses_path = path.iter().any(|p| {
+                rule.body
+                    .split(" . ")
+                    .any(|pattern| pattern.split_whitespace().nth(1) == Some(&format!("kg:{p}")))
+            });
+            if uses_path {
+                continue;
+            }
             let body = bind_var(&bind_var(&rule.body, &rule.subject, s), &rule.object, o);
             let Ok(table) = self.graph.query(&format!("SELECT * WHERE {{ {body} }} LIMIT 1")) else {
                 continue;
@@ -805,7 +827,7 @@ impl ChatEngine {
                 let (ps, pp, po) = (parts[0], parts[1], parts[2..].join(" "));
                 let prop = pp.strip_prefix("kg:").unwrap_or(pp);
                 if po.starts_with('<') {
-                    steps.extend(self.why(ps, prop, &po, depth + 1, lang));
+                    steps.extend(self.why_path(ps, prop, &po, depth + 1, lang, path));
                 } else {
                     steps.push(Step {
                         text: format!("{} {pp} {po}", label(ps)),

@@ -447,6 +447,21 @@ pub const CATALOG: &[(&str, &str)] = &[
         "¿Unir las dos personas? No se puede deshacer.",
     ),
     ("Open the page of {person}", "Abrir la página de {person}"),
+    // The ontology
+    ("The OWL ontology", "La ontología OWL"),
+    (
+        "The file ontology/family.ttl defines the classes and the properties, with mappings to schema.org. Some axioms are rules, for example a symmetric property, an inverse property or a property chain. The program translates these axioms to SPARQL 1.2 RL rules. The other rules (a test on the gender, or FILTER) are in rules/family.srl.",
+        "El archivo ontology/family.ttl define las clases y las propiedades, con correspondencias a schema.org. Algunos axiomas son reglas, por ejemplo una propiedad simétrica, una propiedad inversa o una cadena de propiedades. El programa traduce estos axiomas a reglas de SPARQL 1.2 RL. Las otras reglas (una prueba sobre el género, o FILTER) están en rules/family.srl.",
+    ),
+    ("Show the ontology", "Ver la ontología"),
+    (
+        "The graph stores only a few basic links: kg:hasParent, kg:hasSibling, kg:gender, kg:enrolledIn and kg:teacher.",
+        "El grafo guarda solo unos pocos enlaces básicos: kg:hasParent, kg:hasSibling, kg:gender, kg:enrolledIn y kg:teacher.",
+    ),
+    (
+        "First the rules from the OWL axioms, then the rules of the file rules/family.srl. Both files are part of the program. Change them and run cargo run again.",
+        "Primero las reglas de los axiomas OWL, después las reglas del archivo rules/family.srl. Los dos archivos son parte del programa. Cámbialos y ejecuta cargo run otra vez.",
+    ),
     // People and courses
     ("People", "Personas"),
     ("Courses", "Cursos"),

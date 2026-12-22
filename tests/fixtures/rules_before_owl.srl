@@ -1,0 +1,59 @@
+# Family rules in SPARQL 1.2 RL (the SPARQL Rule Language).
+#
+# The graph stores only three basic links:
+#   kg:hasParent, kg:hasSibling and kg:gender,
+# and the course links kg:enrolledIn and kg:teacher.
+# These rules infer all the other family relations.
+# The demo runs the rules after each change, with the rudof_rl engine.
+# The inferred triples go to the named graph <http://example.org/kg/inferred>.
+# They do not go to the data file.
+
+PREFIX kg: <http://example.org/kg#>
+
+# 1. A sibling link goes in both directions.
+RULE { ?b kg:hasSibling ?a } WHERE { ?a kg:hasSibling ?b }
+# Two persons with the same parent are siblings (also half siblings).
+# This rule is important after a merge: two students with the same father become siblings.
+RULE { ?a kg:hasSibling ?b } WHERE { ?a kg:hasParent ?p . ?b kg:hasParent ?p . FILTER(?a != ?b) }
+
+# 2. Children, sons and daughters.
+RULE { ?p kg:hasChild ?c } WHERE { ?c kg:hasParent ?p }
+RULE { ?p kg:hasSon ?c } WHERE { ?p kg:hasChild ?c . ?c kg:gender "male" }
+RULE { ?p kg:hasDaughter ?c } WHERE { ?p kg:hasChild ?c . ?c kg:gender "female" }
+
+# 3. Father and mother.
+RULE { ?x kg:hasFather ?p } WHERE { ?x kg:hasParent ?p . ?p kg:gender "male" }
+RULE { ?x kg:hasMother ?p } WHERE { ?x kg:hasParent ?p . ?p kg:gender "female" }
+
+# 4. Brothers and sisters.
+RULE { ?x kg:hasBrother ?s } WHERE { ?x kg:hasSibling ?s . ?s kg:gender "male" }
+RULE { ?x kg:hasSister ?s } WHERE { ?x kg:hasSibling ?s . ?s kg:gender "female" }
+
+# 5. Grandparents. The side comes from the gender of the parent.
+RULE { ?x kg:hasGrandparent ?g } WHERE { ?x kg:hasParent ?p . ?p kg:hasParent ?g }
+RULE { ?x kg:hasGrandfather ?g } WHERE { ?x kg:hasGrandparent ?g . ?g kg:gender "male" }
+RULE { ?x kg:hasGrandmother ?g } WHERE { ?x kg:hasGrandparent ?g . ?g kg:gender "female" }
+RULE { ?x kg:hasGrandparentFatherSide ?g } WHERE { ?x kg:hasFather ?f . ?f kg:hasParent ?g }
+RULE { ?x kg:hasGrandparentMotherSide ?g } WHERE { ?x kg:hasMother ?m . ?m kg:hasParent ?g }
+
+# 6. Uncles and aunts: the siblings of a parent.
+RULE { ?x kg:hasUncleOrAunt ?u } WHERE { ?x kg:hasParent ?p . ?p kg:hasSibling ?u }
+RULE { ?x kg:hasUncle ?u } WHERE { ?x kg:hasUncleOrAunt ?u . ?u kg:gender "male" }
+RULE { ?x kg:hasAunt ?u } WHERE { ?x kg:hasUncleOrAunt ?u . ?u kg:gender "female" }
+RULE { ?x kg:hasUncleOrAuntFatherSide ?u } WHERE { ?x kg:hasFather ?f . ?f kg:hasSibling ?u }
+RULE { ?x kg:hasUncleOrAuntMotherSide ?u } WHERE { ?x kg:hasMother ?m . ?m kg:hasSibling ?u }
+
+# 7. Cousins: the children of an uncle or an aunt.
+RULE { ?x kg:hasCousin ?c } WHERE { ?x kg:hasUncleOrAunt ?u . ?c kg:hasParent ?u }
+
+# 8. Ancestors and descendants. These rules are recursive.
+RULE { ?x kg:hasAncestor ?y } WHERE { ?x kg:hasParent ?y }
+RULE { ?x kg:hasAncestor ?z } WHERE { ?x kg:hasParent ?y . ?y kg:hasAncestor ?z }
+RULE { ?y kg:hasDescendant ?x } WHERE { ?x kg:hasAncestor ?y }
+
+# 9. Courses. A person enrolled in a course is a student.
+RULE { ?s a kg:Student } WHERE { ?s kg:enrolledIn ?c }
+# The teacher of a course is a teacher of each student of the course.
+RULE { ?s kg:hasTeacher ?t } WHERE { ?s kg:enrolledIn ?c . ?c kg:teacher ?t }
+# Two students of the same course are classmates.
+RULE { ?a kg:hasClassmate ?b } WHERE { ?a kg:enrolledIn ?c . ?b kg:enrolledIn ?c . FILTER(?a != ?b) }

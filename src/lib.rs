@@ -19,6 +19,7 @@ pub mod graph_qa;
 pub mod grounding;
 pub mod i18n;
 pub mod llm;
+pub mod owl;
 pub mod rag;
 pub mod relation;
 pub mod roster;

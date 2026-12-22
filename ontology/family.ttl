@@ -1,0 +1,242 @@
+# A small OWL ontology for the family Knowledge Graph.
+#
+# It defines the classes and the properties of the data, with names in English
+# and in Spanish, and mappings to schema.org.
+#
+# Some axioms are also inference rules, for example:
+#   - kg:hasSibling is symmetric;
+#   - kg:hasChild is the inverse of kg:hasParent;
+#   - kg:hasGrandparent is the chain kg:hasParent / kg:hasParent.
+# The demo translates these axioms to SPARQL 1.2 RL rules (src/owl.rs).
+# The rules that OWL cannot express stay in rules/family.srl.
+#
+# The translator uses only the axioms between kg: terms.
+# The mappings to schema.org are documentation: they do not add triples to the graph.
+
+@prefix kg: <http://example.org/kg#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix schema: <https://schema.org/> .
+
+<http://example.org/kg> a owl:Ontology ;
+    rdfs:label "Family Knowledge Graph ontology"@en, "Ontología del grafo de conocimiento de familias"@es ;
+    rdfs:comment "Persons, their families, their occupations, and the courses of the students."@en ;
+    owl:versionInfo "1.0" .
+
+# ----- Classes -----
+
+kg:Person a owl:Class ;
+    rdfs:label "person"@en, "persona"@es ;
+    owl:equivalentClass schema:Person .
+
+kg:Student a owl:Class ;
+    rdfs:label "student"@en, "estudiante"@es ;
+    rdfs:comment "A person enrolled in a course. The domain of kg:enrolledIn gives this type."@en ;
+    rdfs:subClassOf kg:Person .
+
+kg:Course a owl:Class ;
+    rdfs:label "course"@en, "curso"@es ;
+    owl:equivalentClass schema:Course .
+
+kg:Institution a owl:Class ;
+    rdfs:label "institution"@en, "institución"@es ;
+    rdfs:subClassOf schema:EducationalOrganization .
+
+kg:Occupation a owl:Class ;
+    rdfs:label "occupation"@en, "ocupación"@es ;
+    rdfs:comment "An occupation or a profession. Most are Wikidata items, for example wd:Q81096 (engineer)."@en ;
+    owl:equivalentClass schema:Occupation .
+
+kg:Place a owl:Class ;
+    rdfs:label "place"@en, "lugar"@es ;
+    owl:equivalentClass schema:Place .
+
+kg:Country a owl:Class ;
+    rdfs:label "country"@en, "país"@es ;
+    rdfs:subClassOf kg:Place, schema:Country .
+
+# ----- Stored family links -----
+
+kg:hasParent a owl:ObjectProperty ;
+    rdfs:label "has parent"@en, "tiene progenitor"@es ;
+    rdfs:domain kg:Person ;
+    rdfs:range kg:Person ;
+    owl:equivalentProperty schema:parent .
+
+kg:hasSibling a owl:ObjectProperty, owl:SymmetricProperty ;
+    rdfs:label "has sibling"@en, "tiene hermano o hermana"@es ;
+    rdfs:domain kg:Person ;
+    rdfs:range kg:Person ;
+    owl:equivalentProperty schema:sibling .
+
+kg:gender a owl:DatatypeProperty ;
+    rdfs:label "gender"@en, "género"@es ;
+    rdfs:comment "The text \"male\" or \"female\"."@en ;
+    rdfs:domain kg:Person ;
+    rdfs:range xsd:string ;
+    rdfs:subPropertyOf schema:gender .
+
+kg:name a owl:DatatypeProperty ;
+    rdfs:label "first name"@en, "nombre de pila"@es ;
+    rdfs:comment "Only the first name. Courses also use kg:name, thus it has no domain."@en ;
+    rdfs:range xsd:string ;
+    rdfs:subPropertyOf schema:givenName .
+
+kg:bornIn a owl:ObjectProperty ;
+    rdfs:label "born in"@en, "nació en"@es ;
+    rdfs:domain kg:Person ;
+    rdfs:range kg:Place ;
+    owl:equivalentProperty schema:birthPlace .
+
+kg:occupation a owl:ObjectProperty ;
+    rdfs:label "occupation"@en, "ocupación"@es ;
+    rdfs:domain kg:Person ;
+    rdfs:range kg:Occupation ;
+    owl:equivalentProperty schema:hasOccupation .
+
+# ----- Inferred family links -----
+
+kg:hasChild a owl:ObjectProperty ;
+    rdfs:label "has child"@en, "tiene hijo o hija"@es ;
+    owl:inverseOf kg:hasParent ;
+    owl:equivalentProperty schema:children .
+
+kg:hasFather a owl:ObjectProperty ;
+    rdfs:label "has father"@en, "tiene padre"@es ;
+    rdfs:subPropertyOf kg:hasParent .
+
+kg:hasMother a owl:ObjectProperty ;
+    rdfs:label "has mother"@en, "tiene madre"@es ;
+    rdfs:subPropertyOf kg:hasParent .
+
+kg:hasSon a owl:ObjectProperty ;
+    rdfs:label "has son"@en, "tiene hijo"@es ;
+    rdfs:subPropertyOf kg:hasChild .
+
+kg:hasDaughter a owl:ObjectProperty ;
+    rdfs:label "has daughter"@en, "tiene hija"@es ;
+    rdfs:subPropertyOf kg:hasChild .
+
+kg:hasBrother a owl:ObjectProperty ;
+    rdfs:label "has brother"@en, "tiene hermano"@es ;
+    rdfs:subPropertyOf kg:hasSibling .
+
+kg:hasSister a owl:ObjectProperty ;
+    rdfs:label "has sister"@en, "tiene hermana"@es ;
+    rdfs:subPropertyOf kg:hasSibling .
+
+kg:hasGrandparent a owl:ObjectProperty ;
+    rdfs:label "has grandparent"@en, "tiene abuelo o abuela"@es ;
+    owl:propertyChainAxiom ( kg:hasParent kg:hasParent ) .
+
+kg:hasGrandfather a owl:ObjectProperty ;
+    rdfs:label "has grandfather"@en, "tiene abuelo"@es ;
+    rdfs:subPropertyOf kg:hasGrandparent .
+
+kg:hasGrandmother a owl:ObjectProperty ;
+    rdfs:label "has grandmother"@en, "tiene abuela"@es ;
+    rdfs:subPropertyOf kg:hasGrandparent .
+
+kg:hasGrandparentFatherSide a owl:ObjectProperty ;
+    rdfs:label "has grandparent on the father side"@en, "tiene abuelo o abuela paterna"@es ;
+    rdfs:subPropertyOf kg:hasGrandparent ;
+    owl:propertyChainAxiom ( kg:hasFather kg:hasParent ) .
+
+kg:hasGrandparentMotherSide a owl:ObjectProperty ;
+    rdfs:label "has grandparent on the mother side"@en, "tiene abuelo o abuela materna"@es ;
+    rdfs:subPropertyOf kg:hasGrandparent ;
+    owl:propertyChainAxiom ( kg:hasMother kg:hasParent ) .
+
+kg:hasUncleOrAunt a owl:ObjectProperty ;
+    rdfs:label "has uncle or aunt"@en, "tiene tío o tía"@es ;
+    owl:propertyChainAxiom ( kg:hasParent kg:hasSibling ) .
+
+kg:hasUncle a owl:ObjectProperty ;
+    rdfs:label "has uncle"@en, "tiene tío"@es ;
+    rdfs:subPropertyOf kg:hasUncleOrAunt .
+
+kg:hasAunt a owl:ObjectProperty ;
+    rdfs:label "has aunt"@en, "tiene tía"@es ;
+    rdfs:subPropertyOf kg:hasUncleOrAunt .
+
+kg:hasUncleOrAuntFatherSide a owl:ObjectProperty ;
+    rdfs:label "has uncle or aunt on the father side"@en, "tiene tío o tía paterna"@es ;
+    rdfs:subPropertyOf kg:hasUncleOrAunt ;
+    owl:propertyChainAxiom ( kg:hasFather kg:hasSibling ) .
+
+kg:hasUncleOrAuntMotherSide a owl:ObjectProperty ;
+    rdfs:label "has uncle or aunt on the mother side"@en, "tiene tío o tía materna"@es ;
+    rdfs:subPropertyOf kg:hasUncleOrAunt ;
+    owl:propertyChainAxiom ( kg:hasMother kg:hasSibling ) .
+
+kg:hasCousin a owl:ObjectProperty ;
+    rdfs:label "has cousin"@en, "tiene primo o prima"@es ;
+    owl:propertyChainAxiom ( kg:hasUncleOrAunt kg:hasChild ) .
+
+kg:hasAncestor a owl:ObjectProperty, owl:TransitiveProperty ;
+    rdfs:label "has ancestor"@en, "tiene antepasado"@es .
+
+kg:hasParent rdfs:subPropertyOf kg:hasAncestor .
+
+kg:hasDescendant a owl:ObjectProperty ;
+    rdfs:label "has descendant"@en, "tiene descendiente"@es ;
+    owl:inverseOf kg:hasAncestor .
+
+# ----- Courses -----
+
+kg:enrolledIn a owl:ObjectProperty ;
+    rdfs:label "enrolled in"@en, "matriculado en"@es ;
+    rdfs:domain kg:Student ;
+    rdfs:range kg:Course .
+
+kg:teacher a owl:ObjectProperty ;
+    rdfs:label "teacher"@en, "profesor"@es ;
+    rdfs:domain kg:Course ;
+    rdfs:range kg:Person ;
+    rdfs:subPropertyOf schema:instructor .
+
+kg:hasTeacher a owl:ObjectProperty ;
+    rdfs:label "has teacher"@en, "tiene profesor"@es ;
+    owl:propertyChainAxiom ( kg:enrolledIn kg:teacher ) .
+
+kg:hasClassmate a owl:ObjectProperty, owl:SymmetricProperty ;
+    rdfs:label "has classmate"@en, "tiene compañero de clase"@es .
+
+kg:year a owl:DatatypeProperty ;
+    rdfs:label "year"@en, "año"@es ;
+    rdfs:domain kg:Course ;
+    rdfs:range xsd:string .
+
+kg:institution a owl:ObjectProperty ;
+    rdfs:label "institution"@en, "institución"@es ;
+    rdfs:domain kg:Course ;
+    rdfs:range kg:Institution ;
+    rdfs:subPropertyOf schema:provider .
+
+kg:location a owl:ObjectProperty ;
+    rdfs:label "location"@en, "lugar"@es ;
+    rdfs:domain kg:Course ;
+    rdfs:range kg:Place ;
+    rdfs:subPropertyOf schema:location .
+
+# ----- Places -----
+
+kg:country a owl:ObjectProperty ;
+    rdfs:label "country"@en, "país"@es ;
+    rdfs:domain kg:Place ;
+    rdfs:range kg:Country ;
+    rdfs:subPropertyOf schema:containedInPlace .
+
+kg:locatedIn a owl:ObjectProperty ;
+    rdfs:label "located in"@en, "situado en"@es ;
+    rdfs:comment "A larger place that contains the place (Wikidata P131, P17, P30)."@en ;
+    rdfs:domain kg:Place ;
+    rdfs:range kg:Place ;
+    rdfs:subPropertyOf schema:containedInPlace .
+
+kg:description a owl:DatatypeProperty ;
+    rdfs:label "description"@en, "descripción"@es ;
+    rdfs:comment "A short text about a place or a course. Thus it has no domain."@en ;
+    rdfs:subPropertyOf schema:description .

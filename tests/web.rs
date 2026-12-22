@@ -793,6 +793,12 @@ async fn the_rules_page_shows_the_rules_and_the_inferred_triples() {
     let (status, html) = get(&router, "/rules").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("RULE { ?x kg:hasAunt ?u }"), "{html}");
+    // The ontology and the rules that come from its axioms.
+    assert!(html.contains("The OWL ontology"));
+    assert!(html.contains("# kg:hasSibling a owl:SymmetricProperty"));
+    let response = get_with(&router, "/ontology.ttl", &[]).await;
+    assert_eq!(response.headers()["content-type"], "text/turtle; charset=utf-8");
+    assert!(text_of(response).await.contains("owl:equivalentProperty schema:parent"));
     assert!(
         html.contains("<code>kg:hasAunt</code></td><td class=\"num\">1</td>"),
         "{html}"

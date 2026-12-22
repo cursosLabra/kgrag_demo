@@ -13,8 +13,14 @@ use rudof_rdf::rdf_core::RDFFormat;
 use rudof_rdf::rdf_impl::{OxigraphInMemory, ReaderMode};
 use rudof_rl::{RuleSetIR, RuleSetParser};
 
-/// The family rules. They are part of the program.
+/// The rules that OWL cannot express. They are part of the program.
 pub const FAMILY_RULES: &str = include_str!("../rules/family.srl");
+
+/// All the rules: the rules from the OWL ontology (see `crate::owl`), then `FAMILY_RULES`.
+pub fn all_rules() -> &'static str {
+    static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| crate::owl::all_rules(FAMILY_RULES).expect("The ontology is part of the program."))
+}
 
 /// The named graph for the inferred triples.
 pub const INFERRED_GRAPH: &str = "http://example.org/kg/inferred";
@@ -58,7 +64,7 @@ pub struct RuleText {
 /// The grounding phase uses them to explain an inferred fact.
 pub fn rules_for(property: &str) -> Vec<RuleText> {
     let wanted = format!("kg:{property}");
-    FAMILY_RULES
+    all_rules()
         .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("RULE {"))
@@ -97,6 +103,35 @@ mod tests {
     #[test]
     fn the_family_rules_compile() {
         compile(FAMILY_RULES).unwrap();
+        compile(all_rules()).unwrap();
+    }
+
+    /// The rules from the OWL axioms and the other rules infer the same triples
+    /// as the rules before the ontology (all in SPARQL RL).
+    #[test]
+    fn the_ontology_rules_infer_the_same_triples_as_before() {
+        let before = compile(include_str!("../tests/fixtures/rules_before_owl.srl")).unwrap();
+        let now = compile(all_rules()).unwrap();
+        let mut data = include_str!("../examples/demo.ttl").to_string();
+        // Also a half sibling, a teacher with a course, and a great-grandparent.
+        data += r#"
+            person:p40 a kg:Person ; kg:name "Max" ; kg:hasParent person:p5 ; kg:enrolledIn course:c1 .
+            person:p8 kg:hasParent person:p41 . person:p41 a kg:Person ; kg:gender "female" .
+        "#;
+        let sorted = |text: String| {
+            let mut lines: Vec<String> = text.lines().map(String::from).collect();
+            lines.sort();
+            lines
+        };
+        let old = sorted(infer(&before, &data).unwrap());
+        let new = sorted(infer(&now, &data).unwrap());
+        let only_old: Vec<&String> = old.iter().filter(|l| !new.contains(l)).collect();
+        let only_new: Vec<&String> = new.iter().filter(|l| !old.contains(l)).collect();
+        assert!(
+            only_old.is_empty() && only_new.is_empty(),
+            "only before: {only_old:#?}\nonly now: {only_new:#?}"
+        );
+        assert!(old.len() > 100, "{}", old.len());
     }
 
     #[test]
@@ -109,7 +144,7 @@ mod tests {
             :paco kg:gender "male" .
             :eva kg:gender "female" .
         "#;
-        let out = infer(&compile(FAMILY_RULES).unwrap(), turtle).unwrap();
+        let out = infer(&compile(all_rules()).unwrap(), turtle).unwrap();
         let has = |s: &str, p: &str, o: &str| {
             out.contains(&format!(
                 "<http://example.org/kg/person/{s}> <http://example.org/kg#{p}> <http://example.org/kg/person/{o}> ."
@@ -140,9 +175,10 @@ mod tests {
         assert_eq!(rules[0].subject, "?x");
         assert_eq!(rules[0].object, "?g");
         assert_eq!(rules[0].body, "?x kg:hasGrandparent ?g . ?g kg:gender \"female\"");
-        // Two rules infer the ancestors.
-        assert_eq!(rules_for("hasAncestor").len(), 2);
-        assert!(rules_for("hasParent").is_empty());
+        // Three rules infer the ancestors: hasParent is a sub-property of hasAncestor,
+        // hasAncestor is transitive, and it is the inverse of hasDescendant.
+        assert_eq!(rules_for("hasAncestor").len(), 3);
+        assert!(rules_for("gender").is_empty());
     }
 
     #[test]

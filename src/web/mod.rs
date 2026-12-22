@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/lang/{code}", get(change_language))
         .route("/debug", get(debug_page).post(debug_send))
         .route("/rules", get(rules_page))
+        .route("/ontology.ttl", get(ontology_file))
         .route("/sparql", get(sparql_page))
         .layer(middleware::from_fn(languages))
         .with_state(state)
@@ -675,10 +676,20 @@ async fn sparql_page(State(app): State<AppState>, lang: Lang, Query(q): Query<Sp
     ))
 }
 
+/// The OWL ontology as Turtle.
+async fn ontology_file() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/turtle; charset=utf-8")],
+        crate::owl::ONTOLOGY,
+    )
+        .into_response()
+}
+
 async fn rules_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
     Html(html::rules(
         lang,
-        crate::rules::FAMILY_RULES,
+        crate::owl::ONTOLOGY,
+        crate::rules::all_rules(),
         &app.graph.inferred_counts(),
     ))
 }

@@ -156,7 +156,7 @@ On the page `/courses`, add a course. The page of a course has:
 - **Import students from a CSV table** (see below).
 - **Remove this course**: the persons stay in the graph.
 
-Rules for courses (in `rules/family.srl`):
+Rules for courses (from the ontology and `rules/family.srl`):
 - `?s kg:enrolledIn ?c` gives `?s a kg:Student`.
 - `?s kg:enrolledIn ?c . ?c kg:teacher ?t` gives `?s kg:hasTeacher ?t`.
 - Two students of the same course are classmates: `kg:hasClassmate`.
@@ -946,6 +946,78 @@ wd:Q2807 a kg:Place ;
     kg:country wd:Q29 .
 ```
 
+## The OWL ontology
+
+The file `ontology/family.ttl` is a small OWL ontology in Turtle.
+It defines the classes (`kg:Person`, `kg:Student`, `kg:Course`, `kg:Occupation`, `kg:Place`, ...)
+and the properties, with labels in English and Spanish, domains and ranges.
+The page `/ontology.ttl` gives the file. The Rules page shows it.
+
+It also maps the terms to schema.org:
+
+| kg: term | schema.org | Axiom |
+|---|---|---|
+| `kg:Person`, `kg:Course`, `kg:Place`, `kg:Occupation` | `schema:Person`, `schema:Course`, `schema:Place`, `schema:Occupation` | `owl:equivalentClass` |
+| `kg:Country`, `kg:Institution` | `schema:Country`, `schema:EducationalOrganization` | `rdfs:subClassOf` |
+| `kg:hasParent`, `kg:hasChild`, `kg:hasSibling` | `schema:parent`, `schema:children`, `schema:sibling` | `owl:equivalentProperty` |
+| `kg:bornIn`, `kg:occupation` | `schema:birthPlace`, `schema:hasOccupation` | `owl:equivalentProperty` |
+| `kg:name`, `kg:gender`, `kg:description` | `schema:givenName`, `schema:gender`, `schema:description` | `rdfs:subPropertyOf` |
+| `kg:teacher`, `kg:institution`, `kg:location` | `schema:instructor`, `schema:provider`, `schema:location` | `rdfs:subPropertyOf` |
+| `kg:country`, `kg:locatedIn` | `schema:containedInPlace` | `rdfs:subPropertyOf` |
+
+### From OWL axioms to SPARQL RL rules
+
+Many family rules are OWL axioms. For example:
+
+```turtle
+kg:hasSibling a owl:SymmetricProperty .
+kg:hasChild owl:inverseOf kg:hasParent .
+kg:hasGrandparent owl:propertyChainAxiom ( kg:hasParent kg:hasParent ) .
+kg:hasAncestor a owl:TransitiveProperty .
+kg:hasParent rdfs:subPropertyOf kg:hasAncestor .
+kg:enrolledIn rdfs:domain kg:Student .
+kg:hasTeacher owl:propertyChainAxiom ( kg:enrolledIn kg:teacher ) .
+```
+
+The program (`src/owl.rs`) translates these axioms to SPARQL 1.2 RL rules, as the OWL 2 RL profile tells:
+
+| Axiom | Rule |
+|---|---|
+| `C rdfs:subClassOf D` | `RULE { ?x a D } WHERE { ?x a C }` |
+| `C owl:equivalentClass D` | two `subClassOf` rules |
+| `C owl:equivalentClass [ owl:onProperty P ; owl:someValuesFrom D ]` | `RULE { ?x a C } WHERE { ?x P ?y . ?y a D }` |
+| `P rdfs:subPropertyOf Q` | `RULE { ?x Q ?y } WHERE { ?x P ?y }` |
+| `P owl:equivalentProperty Q` | two `subPropertyOf` rules |
+| `P owl:inverseOf Q` | `RULE { ?y Q ?x } WHERE { ?x P ?y }`, and back |
+| `P a owl:SymmetricProperty` | `RULE { ?y P ?x } WHERE { ?x P ?y }` |
+| `P a owl:TransitiveProperty` | `RULE { ?x P ?z } WHERE { ?x P ?y . ?y P ?z }` |
+| `P owl:propertyChainAxiom ( P1 P2 )` | `RULE { ?x P ?z } WHERE { ?x P1 ?y . ?y P2 ?z }` |
+| `P rdfs:domain C` | `RULE { ?x a C } WHERE { ?x P ?y }` |
+| `P rdfs:range C` | `RULE { ?y a C } WHERE { ?x P ?y }` (not for data types like `xsd:string`) |
+
+Each rule has a comment with its axiom. The Rules page shows all the rules.
+
+Notes:
+- The translator uses only the axioms between `kg:` terms. The schema.org mappings are documentation:
+  they do not add triples. `owl::to_rules(ONTOLOGY, true)` also makes rules for the mappings,
+  for example `RULE { ?x schema:parent ?y } WHERE { ?x kg:hasParent ?y }`.
+  Then you can query the graph with schema.org terms, but the graph has many more inferred triples.
+- `kg:name` and `kg:description` have no domain, because courses and places also use them.
+- The domains and ranges give no new triples for the data of the demo: the program already stores
+  the types `kg:Person`, `kg:Place`, `kg:Course` and the others. Only `kg:Student` is new.
+- A test checks that the new rules infer exactly the same triples as the old rules
+  (in `tests/fixtures/rules_before_owl.srl`, all in SPARQL RL).
+
+What stays in `rules/family.srl`, because OWL 2 RL cannot express it:
+- A test on a value: `kg:hasFather` is `kg:hasParent` with `kg:gender "male"`.
+  The same for mother, son, daughter, brother, sister, grandfather, grandmother, uncle and aunt.
+- `FILTER(?a != ?b)`: two persons with the same parent are siblings, and two students of the same course
+  are classmates. As an OWL chain (`kg:hasParent / kg:hasChild`), each person is also a sibling of itself.
+
+The grounding phase explains an inferred fact with these rules. It prefers the rules that define a property
+(a chain, or a test on a value) and it does not use a rule that makes a circle,
+for example `hasGrandparent` from `hasGrandmother` and `hasGrandmother` from `hasGrandparent`.
+
 ## Family rules (SPARQL 1.2 RL)
 
 The demo does not store grandparents, uncles, aunts or cousins.
@@ -953,7 +1025,7 @@ Rules infer them from the three stored links.
 The rules use SPARQL 1.2 RL, the SPARQL Rule Language (a W3C draft).
 The rudof engine (`rudof_rl`) runs them.
 
-The rules are in `rules/family.srl`. An example:
+The rules come from two files: the OWL axioms in `ontology/family.ttl` (see above), and `rules/family.srl`. An example:
 
 ```sparql
 PREFIX kg: <http://example.org/kg#>
@@ -997,8 +1069,8 @@ Each property has a link that runs a SPARQL query on the Graph page.
 
 Notes:
 - Two persons with the same parent are siblings (also half siblings).
-- To change the rules, edit `rules/family.srl` and run `cargo run` again. The file is part of the program.
-  A test checks that the rules compile.
+- To change the rules, edit `ontology/family.ttl` or `rules/family.srl` and run `cargo run` again.
+  The files are part of the program. A test checks that the rules compile.
 - SPARQL 1.2 RL is a draft. The syntax can change in a new version of rudof.
 
 ## The SPARQL page
@@ -1096,7 +1168,9 @@ cargo test
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
 | `src/rules.rs`        | The inference with the family rules (rudof_rl).        |
 | `src/sparql_log.rs`   | The log of the SPARQL queries of the system.           |
-| `rules/family.srl`    | The family rules in SPARQL 1.2 RL.                     |
+| `rules/family.srl`    | The family rules that OWL cannot express, in SPARQL 1.2 RL. |
+| `ontology/family.ttl` | The OWL ontology, with mappings to schema.org.         |
+| `src/owl.rs`          | Translate the OWL axioms to SPARQL 1.2 RL rules.       |
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
 | `src/llm.rs`          | The `Llm` trait and the Ollama, OpenAI and Anthropic clients. |
 | `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
