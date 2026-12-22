@@ -47,6 +47,7 @@ Point to a name to see its help, or read the help line under the list.
 | LLM writes SPARQL   | The LLM writes SPARQL for the class graph. The code adds facts from Wikidata. | 2        |
 | Wikidata SPARQL     | The code links the names to Wikidata. The LLM writes a Wikidata query.        | 2 or more |
 | Vector RAG          | A vector search finds texts made from the graph. The LLM answers with them.   | 1         |
+| GraphRAG (communities) | Communities of the graph and their reports. Local search for names, global search (map-reduce) for open questions. | 1 or more |
 | All facts as text   | The LLM gets all the class facts as text.                                     | 1         |
 
 Under each answer, a line tells the method and the LLM that wrote it.
@@ -438,6 +439,38 @@ On the Compare page, choose "Graph first" in A and "RAG" in B. Ask the same ques
 - **Time.** RAG needs one LLM call with a long prompt. A clear question in the graph-first method needs no LLM call.
 - **Flexibility.** RAG can answer questions that have no fixed query.
   The graph-first method then uses the SPARQL method.
+
+## The GraphRAG method: communities and their reports
+
+This method is a small version of [GraphRAG](https://arxiv.org/abs/2404.16130) (Microsoft Research).
+On the chat page, set "Method" to **GraphRAG (communities)**.
+
+1. **Communities.** The code makes an entity graph: the persons, their birth places and the courses.
+   The family links are strong edges. The inferred links (grandparents, uncles and aunts, cousins)
+   make a family a dense group. The links to the birth places and to the courses are weak edges.
+   The **Louvain algorithm** puts the nodes in communities. In the class graph, a community is
+   usually one family with its birth places.
+2. **Reports.** The LLM writes a report for each community: a title and 3 to 5 sentences.
+   The reports are in `data/communities.json`. If a community changes, only that community gets
+   a new report. The first question can be slow: one LLM call for each community.
+3. **Search.** The code looks for the names of persons and places of the graph in the question.
+   - **Local search** (the question has names, for example "Who is the father of Ana?"):
+     the LLM gets the facts of these persons and places and the reports of their communities. 1 LLM call.
+   - **Global search** (the question has no names, for example "What do the families have in common?"):
+     map-reduce. The LLM reads the reports in groups and writes the useful points with a score
+     from 0 to 100 (map). Then it writes the answer with the best points and a short overview of the class (reduce).
+     For a class, all the reports fit in one group: 2 LLM calls.
+
+"How I found this" shows the communities, their members and their reports, the type of search,
+and the points of the map step.
+
+### What to compare
+
+- **Open questions.** Global search reads the whole graph through the reports.
+  Vector RAG sees only the 6 nearest texts. Try "What do the families have in common?" on the compare page.
+- **Exact facts.** The reports are summaries. They can lose details. For "Who was born in Andalucía?",
+  the graph-first method is better: it uses the regions and fixed queries.
+- **Cost.** The reports cost LLM calls one time. After that, a local search needs 1 LLM call.
 
 ## The grounding phase: check the facts and explain them
 

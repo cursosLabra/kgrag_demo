@@ -30,6 +30,11 @@ impl Config {
     pub fn index_file(&self) -> PathBuf {
         self.data_file.with_file_name("vectors.json")
     }
+
+    /// The file of the community reports of the GraphRAG method. It is also in `data/`.
+    pub fn communities_file(&self) -> PathBuf {
+        self.data_file.with_file_name("communities.json")
+    }
 }
 
 impl Config {
@@ -71,6 +76,7 @@ mod tests {
         assert!(config.wikidata);
         assert!(config.warm_up);
         assert_eq!(config.index_file(), PathBuf::from("data/vectors.json"));
+        assert_eq!(config.communities_file(), PathBuf::from("data/communities.json"));
     }
 
     #[test]

@@ -191,6 +191,61 @@ pub(super) fn trace(lang: Lang, turn: &Turn) -> String {
         );
         return out + &llm;
     }
+    if t.mode == Mode::GraphRag
+        && let Some(g) = &t.graphrag
+    {
+        out += &p(&trf(
+            lang,
+            "GraphRAG method: the code found {n} communities with the Louvain algorithm. The LLM has a report for each community ({new} new reports for this question).",
+            &[("n", &g.communities.to_string()), ("new", &g.new_reports.to_string())],
+        ));
+        match g.search {
+            Search::Local => {
+                out += &p(&trf(
+                    lang,
+                    "Local search: the question names {names}. The LLM got their facts and the reports of their communities.",
+                    &[("names", &esc(&g.entities.join(", ")))],
+                ))
+            }
+            Search::Global => {
+                out += &p(tr(
+                    lang,
+                    "Global search: the question names no person or place of the graph. The LLM read all the reports and wrote the useful points (map). Then it wrote the answer with the best points (reduce).",
+                ))
+            }
+        }
+        let rows: String = g
+            .reports
+            .iter()
+            .map(|(r, members)| {
+                format!(
+                    "<tr><td><b>{}</b></td><td>{}</td><td>{}</td></tr>",
+                    esc(&r.title),
+                    esc(&members.join(", ")),
+                    esc(&r.summary)
+                )
+            })
+            .collect();
+        out += &format!(
+            r#"<div class="scroll"><table><tr><th>{}</th><th>{}</th><th>{}</th></tr>{rows}</table></div>"#,
+            tr(lang, "Community"),
+            tr(lang, "Members"),
+            tr(lang, "Report"),
+        );
+        if g.search == Search::Global {
+            let rows: String = g
+                .points
+                .iter()
+                .map(|(score, point)| format!(r#"<tr><td class="num">{score}</td><td>{}</td></tr>"#, esc(point)))
+                .collect();
+            out += &format!(
+                r#"<div class="scroll"><table><tr><th>{}</th><th>{}</th></tr>{rows}</table></div>"#,
+                tr(lang, "Score"),
+                tr(lang, "Point"),
+            );
+        }
+        return out + &llm;
+    }
     if t.mode == Mode::Wikidata {
         out += &p(tr(
             lang,

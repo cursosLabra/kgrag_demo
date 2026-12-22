@@ -8,6 +8,7 @@
 //! | `Sparql`    | `sparql`      | The LLM writes SPARQL for the class graph. 2 LLM calls.               |
 //! | `Wikidata`  | `wikidata`    | The code links the names, the LLM writes a Wikidata query.            |
 //! | `Rag`       | `rag`         | A vector search finds texts made from the graph. 1 LLM call.          |
+//! | `GraphRag`  | `graphrag`    | Communities of the graph, their reports, local or global search.      |
 //! | `Facts`     | `facts`       | All the facts as text. 1 LLM call.                                    |
 //!
 //! The other modules:
@@ -18,6 +19,7 @@
 pub mod engine;
 pub mod facts;
 pub mod graph_first;
+pub mod graphrag;
 pub mod grounding;
 pub mod rag;
 pub mod sparql;

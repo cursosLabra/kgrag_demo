@@ -27,6 +27,8 @@ pub struct ChatEngine {
     regions_tried: Arc<tokio::sync::Mutex<HashSet<String>>>,
     /// The vector index of the RAG method. `None` if there is no embedding model.
     pub rag: Option<Arc<crate::qa::rag::VectorIndex>>,
+    /// The community reports of the GraphRAG method.
+    pub graphrag: Arc<crate::qa::graphrag::ReportStore>,
 }
 
 impl ChatEngine {
@@ -38,7 +40,14 @@ impl ChatEngine {
             cache: Arc::new(Mutex::new(HashMap::new())),
             regions_tried: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             rag: None,
+            graphrag: Arc::new(crate::qa::graphrag::ReportStore::new(None)),
         }
+    }
+
+    /// Keep the community reports of the GraphRAG method in this file.
+    pub fn with_graphrag_file(mut self, file: Option<std::path::PathBuf>) -> Self {
+        self.graphrag = Arc::new(crate::qa::graphrag::ReportStore::new(file));
+        self
     }
 
     /// Use the RAG method with this embedding model. `index_file` keeps the vectors.
@@ -89,6 +98,7 @@ impl ChatEngine {
             Mode::Graph => self.ask_graph_first(history, question).await?,
             Mode::Rag => self.ask_rag(history, question).await?,
             Mode::Wikidata => self.ask_wikidata(history, question).await?,
+            Mode::GraphRag => self.ask_graphrag(history, question).await?,
         };
         if let Some(timing) = regions {
             turn.trace.timings.insert(0, timing);

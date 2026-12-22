@@ -431,6 +431,29 @@ pub const CATALOG: &[(&str, &str)] = &[
         "¿Unir las dos personas? No se puede deshacer.",
     ),
     ("Open the page of {person}", "Abrir la página de {person}"),
+    // GraphRAG
+    ("GraphRAG (communities)", "GraphRAG (comunidades)"),
+    (
+        "The code finds communities in the graph (usually families) and the LLM writes a report for each one. A question with names uses their facts and reports (local search). An open question uses all the reports (global search). 1 or more LLM calls.",
+        "El código encuentra comunidades en el grafo (normalmente familias) y el LLM escribe un informe de cada una. Una pregunta con nombres usa sus hechos e informes (búsqueda local). Una pregunta abierta usa todos los informes (búsqueda global). 1 o más llamadas al LLM.",
+    ),
+    (
+        "GraphRAG method: the code found {n} communities with the Louvain algorithm. The LLM has a report for each community ({new} new reports for this question).",
+        "Método GraphRAG: el código encontró {n} comunidades con el algoritmo de Louvain. El LLM tiene un informe de cada comunidad ({new} informes nuevos para esta pregunta).",
+    ),
+    (
+        "Local search: the question names {names}. The LLM got their facts and the reports of their communities.",
+        "Búsqueda local: la pregunta nombra a {names}. El LLM recibió sus hechos y los informes de sus comunidades.",
+    ),
+    (
+        "Global search: the question names no person or place of the graph. The LLM read all the reports and wrote the useful points (map). Then it wrote the answer with the best points (reduce).",
+        "Búsqueda global: la pregunta no nombra ninguna persona ni lugar del grafo. El LLM leyó todos los informes y escribió los puntos útiles (map). Después escribió la respuesta con los mejores puntos (reduce).",
+    ),
+    ("Community", "Comunidad"),
+    ("Members", "Miembros"),
+    ("Report", "Informe"),
+    ("Score", "Puntuación"),
+    ("Point", "Punto"),
     // More than one LLM
     ("Graph first", "Primero el grafo"),
     ("LLM writes SPARQL", "El LLM escribe SPARQL"),

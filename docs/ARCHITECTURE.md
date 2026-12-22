@@ -62,6 +62,7 @@ Two notes:
 | `qa/sparql.rs` | The SPARQL method: the LLM writes SPARQL for the class graph. |
 | `qa/graph_first.rs` | The graph-first method: the code reads the question and runs fixed queries. |
 | `qa/rag.rs` | The RAG method: texts from the graph, a vector index, a search. |
+| `qa/graphrag/` | The GraphRAG method: `communities.rs` (entity graph, Louvain), `reports.rs` (the community reports and their file), `mod.rs` (local and global search). |
 | `qa/wikidata.rs` | The Wikidata method: the code links the names, the LLM writes a Wikidata query. |
 | `qa/grounding.rs` | The grounding phase: list the facts of an answer, check them, explain them. |
 | `web/mod.rs` | `App` (the shared state), the router, the languages and the errors. |

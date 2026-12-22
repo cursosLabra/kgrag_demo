@@ -6,7 +6,7 @@
 
 use kgrag_demo::config::Config;
 use kgrag_demo::graph::FamilyGraph;
-use kgrag_demo::web::{App, router};
+use kgrag_demo::web::{App, IndexFiles, router};
 use kgrag_demo::wikidata::{NoPlaces, PlaceService, WikidataClient};
 use std::sync::Arc;
 
@@ -57,7 +57,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         places,
         config.wikidata,
         embedder.clone(),
-        Some(config.index_file()),
+        IndexFiles {
+            vectors: Some(config.index_file()),
+            communities: Some(config.communities_file()),
+        },
     );
     println!("Data file: {}", config.data_file.display());
     println!("LLM: {}", app.engine.llm.name());

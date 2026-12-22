@@ -48,6 +48,15 @@ pub struct App {
 
 pub type AppState = Arc<App>;
 
+/// The files of the indexes. `None` keeps an index only in memory (tests).
+#[derive(Debug, Clone, Default)]
+pub struct IndexFiles {
+    /// The vectors of the RAG method.
+    pub vectors: Option<std::path::PathBuf>,
+    /// The community reports of the GraphRAG method.
+    pub communities: Option<std::path::PathBuf>,
+}
+
 impl App {
     /// Make the app with one LLM. Tests use it.
     pub fn new(graph: FamilyGraph, llm: Arc<dyn Llm>, places: Arc<dyn PlaceService>, wikidata_on: bool) -> AppState {
@@ -69,19 +78,19 @@ impl App {
             places,
             wikidata_on,
             Arc::new(crate::embed::WordEmbedder),
-            None,
+            IndexFiles::default(),
         )
     }
 
     /// Make the app from the LLM settings. `specs` has the main model first.
-    /// `embedder` and `index_file` are for the RAG method.
+    /// `embedder` and `files.vectors` are for the RAG method, `files.communities` for GraphRAG.
     pub fn from_config(
         graph: FamilyGraph,
         specs: &[ModelSpec],
         places: Arc<dyn PlaceService>,
         wikidata_on: bool,
         embedder: Arc<dyn crate::embed::Embedder>,
-        index_file: Option<std::path::PathBuf>,
+        files: IndexFiles,
     ) -> AppState {
         App::build(
             graph,
@@ -89,7 +98,7 @@ impl App {
             places,
             wikidata_on,
             embedder,
-            index_file,
+            files,
         )
     }
 
@@ -99,9 +108,11 @@ impl App {
         places: Arc<dyn PlaceService>,
         wikidata_on: bool,
         embedder: Arc<dyn crate::embed::Embedder>,
-        index_file: Option<std::path::PathBuf>,
+        files: IndexFiles,
     ) -> AppState {
-        let engine = ChatEngine::new(graph.clone(), models.main_llm(), places.clone()).with_rag(embedder, index_file);
+        let engine = ChatEngine::new(graph.clone(), models.main_llm(), places.clone())
+            .with_rag(embedder, files.vectors)
+            .with_graphrag_file(files.communities);
         Arc::new(App {
             graph,
             places,

@@ -9,6 +9,7 @@ use crate::i18n::{Lang, tr, tr_dynamic, trf};
 use crate::llm::LlmConfig;
 use crate::llm::debug::{self, ApiCall, ApiResult};
 use crate::llm::seconds;
+use crate::qa::graphrag::Search;
 use crate::qa::grounding::{self, GroundCheck};
 use crate::qa::{Mode, Turn};
 use crate::relation::Relation;

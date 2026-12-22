@@ -513,6 +513,26 @@ async fn each_answer_shows_its_method_and_its_llm() {
 }
 
 #[tokio::test]
+async fn the_graphrag_method_shows_the_communities_and_the_search() {
+    let (state, router) = app(&[
+        "TITLE: The family of Ana\nSUMMARY: Ana and her father Paco.",
+        "Paco is the father of Ana.",
+    ]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let father =
+        kgrag_demo::relation::Relation::new(kgrag_demo::relation::Kind::Parent, kgrag_demo::relation::Gender::Male);
+    state.graph.add_relative(&ana, father, Some("Paco")).unwrap();
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains(">GraphRAG (communities)</option>"));
+    post(&router, "/chat", "question=Who+is+the+father+of+Ana%3F&mode=graphrag").await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("Paco is the father of Ana."), "{html}");
+    assert!(html.contains("Local search: the question names Ana."), "{html}");
+    assert!(html.contains("The family of Ana"));
+    assert!(html.contains("Louvain"));
+}
+
+#[tokio::test]
 async fn the_compare_page_has_two_panels() {
     let (_, router) = app(&[]);
     let (status, html) = get(&router, "/compare").await;
@@ -805,7 +825,7 @@ fn debug_app(base_url: &str, key: &str) -> Router {
         Arc::new(FakeWikidata::default()),
         true,
         Arc::new(kgrag_demo::embed::WordEmbedder),
-        None,
+        kgrag_demo::web::IndexFiles::default(),
     );
     router(state)
 }

@@ -24,11 +24,20 @@ pub enum Mode {
     /// The code links the names to Wikidata identifiers. The LLM writes a query for Wikidata.
     /// See the module `qa::wikidata`.
     Wikidata,
+    /// GraphRAG: communities of the graph and their reports. See the module `graphrag`.
+    GraphRag,
 }
 
 impl Mode {
-    pub fn all() -> [Mode; 5] {
-        [Mode::Graph, Mode::Sparql, Mode::Wikidata, Mode::Rag, Mode::Facts]
+    pub fn all() -> [Mode; 6] {
+        [
+            Mode::Graph,
+            Mode::Sparql,
+            Mode::Wikidata,
+            Mode::Rag,
+            Mode::GraphRag,
+            Mode::Facts,
+        ]
     }
 
     /// A short key for web forms.
@@ -39,6 +48,7 @@ impl Mode {
             Mode::Facts => "facts",
             Mode::Rag => "rag",
             Mode::Wikidata => "wikidata",
+            Mode::GraphRag => "graphrag",
         }
     }
 
@@ -50,6 +60,7 @@ impl Mode {
             Mode::Facts => "All facts as text",
             Mode::Rag => "Vector RAG",
             Mode::Wikidata => "Wikidata SPARQL",
+            Mode::GraphRag => "GraphRAG (communities)",
         }
     }
 
@@ -70,6 +81,9 @@ impl Mode {
             }
             Mode::Wikidata => {
                 "The code links the names to Wikidata. The LLM writes a query for Wikidata, and the code checks it. 2 or more LLM calls."
+            }
+            Mode::GraphRag => {
+                "The code finds communities in the graph (usually families) and the LLM writes a report for each one. A question with names uses their facts and reports (local search). An open question uses all the reports (global search). 1 or more LLM calls."
             }
         }
     }
@@ -130,6 +144,8 @@ pub struct Trace {
     pub retrieved: Vec<(f32, String)>,
     /// The names and properties that the code linked to Wikidata identifiers (Wikidata mode).
     pub linked: Vec<String>,
+    /// What the GraphRAG method did (GraphRAG mode).
+    pub graphrag: Option<crate::qa::graphrag::GraphRagTrace>,
 }
 
 impl Trace {

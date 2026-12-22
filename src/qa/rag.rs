@@ -31,7 +31,7 @@ pub const TOP_K: usize = 6;
 const BATCH: usize = 32;
 
 /// A place name in English, with the Spanish name if it is different.
-fn both(place: &Place) -> String {
+pub fn both(place: &Place) -> String {
     match &place.label_es {
         Some(es) if *es != place.label => format!("{} ({es})", place.label),
         _ => place.label.clone(),
@@ -43,7 +43,7 @@ fn name(person: &Person) -> String {
 }
 
 /// The birth place of a person, with its regions, as text.
-fn birth_text(graph: &FamilyGraph, person: &Person) -> String {
+pub fn birth_text(graph: &FamilyGraph, person: &Person) -> String {
     match &person.birth_place {
         None => "birth place unknown".into(),
         Some(place) => {
@@ -55,6 +55,47 @@ fn birth_text(graph: &FamilyGraph, person: &Person) -> String {
             }
         }
     }
+}
+
+/// The facts about one person as text: the role, the courses, the birth place with its regions,
+/// the occupations, the taught courses and the family. The RAG and GraphRAG methods use it.
+pub fn person_text(graph: &FamilyGraph, person: &Person) -> Result<String> {
+    let courses: Vec<String> = graph.person_courses(&person.id)?.into_iter().map(|c| c.name).collect();
+    let role = if courses.is_empty() {
+        "a person".to_string()
+    } else {
+        format!("a student of the course {}", courses.join(", "))
+    };
+    let birth = match person.birth_place {
+        Some(_) => format!("{} was {}.", name(person), birth_text(graph, person)),
+        None => format!("The birth place of {} is unknown.", name(person)),
+    };
+    let mut text = format!("{} (person:{}) is {role}. {birth}", name(person), person.id);
+    if !person.occupations.is_empty() {
+        let jobs: Vec<String> = person.occupations.iter().map(both).collect();
+        text += &format!(" Occupation: {}.", jobs.join(", "));
+    }
+    let teaches: Vec<String> = graph.taught_courses(&person.id)?.into_iter().map(|c| c.name).collect();
+    if !teaches.is_empty() {
+        text += &format!(" {} teaches the course {}.", name(person), teaches.join(", "));
+    }
+    let relatives = graph.relatives(&person.id)?;
+    if !relatives.is_empty() {
+        let list: Vec<String> = relatives
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} of {}: {}, {}",
+                    r.relation.label().to_lowercase(),
+                    name(person),
+                    name(&r.person),
+                    birth_text(graph, &r.person)
+                )
+            })
+            .collect();
+        text += &format!(" Family: {}.", list.join("; "));
+    }
+    Ok(text)
 }
 
 /// All the texts for the vector index. They come from the graph, with the inferred links.
@@ -80,42 +121,7 @@ pub fn documents(graph: &FamilyGraph) -> Result<Vec<String>> {
 
     // One text for each person.
     for person in &persons {
-        let courses: Vec<String> = graph.person_courses(&person.id)?.into_iter().map(|c| c.name).collect();
-        let role = if courses.is_empty() {
-            "a person".to_string()
-        } else {
-            format!("a student of the course {}", courses.join(", "))
-        };
-        let birth = match person.birth_place {
-            Some(_) => format!("{} was {}.", name(person), birth_text(graph, person)),
-            None => format!("The birth place of {} is unknown.", name(person)),
-        };
-        let mut text = format!("{} (person:{}) is {role}. {birth}", name(person), person.id);
-        if !person.occupations.is_empty() {
-            let jobs: Vec<String> = person.occupations.iter().map(both).collect();
-            text += &format!(" Occupation: {}.", jobs.join(", "));
-        }
-        let teaches: Vec<String> = graph.taught_courses(&person.id)?.into_iter().map(|c| c.name).collect();
-        if !teaches.is_empty() {
-            text += &format!(" {} teaches the course {}.", name(person), teaches.join(", "));
-        }
-        let relatives = graph.relatives(&person.id)?;
-        if !relatives.is_empty() {
-            let list: Vec<String> = relatives
-                .iter()
-                .map(|r| {
-                    format!(
-                        "{} of {}: {}, {}",
-                        r.relation.label().to_lowercase(),
-                        name(person),
-                        name(&r.person),
-                        birth_text(graph, &r.person)
-                    )
-                })
-                .collect();
-            text += &format!(" Family: {}.", list.join("; "));
-        }
-        docs.push(text);
+        docs.push(person_text(graph, person)?);
     }
 
     // One text for each place with births: the city, and all its regions.
