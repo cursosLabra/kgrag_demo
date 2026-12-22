@@ -463,9 +463,10 @@ impl FamilyGraph {
         Ok(person_id(relative.as_str()).unwrap_or_default().to_string())
     }
 
+    /// Store one sibling link, from `a` to `b`.
+    /// A rule in `rules/family.srl` infers the link from `b` to `a`.
     fn link_siblings(&self, a: &NamedNode, b: &NamedNode) -> Result<()> {
-        self.add(a, &kg("hasSibling"), b.clone())?;
-        self.add(b, &kg("hasSibling"), a.clone())
+        self.add(a, &kg("hasSibling"), b.clone())
     }
 
     /// Find the father or the mother of a person.
@@ -1376,5 +1377,22 @@ mod tests {
         assert_eq!(g.query("ASK { ?s kg:hasFather ?f }").unwrap().rows[0][0], "true");
         g.remove_person(&juan).unwrap();
         assert_eq!(g.query("ASK { ?s kg:hasFather ?f }").unwrap().rows[0][0], "false");
+    }
+
+    #[test]
+    fn we_store_one_sibling_link_and_the_rules_infer_the_other() {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        let leo = g.add_relative(&ana, Relation::new(Sibling, Male), Some("Leo")).unwrap();
+        let turtle = g.to_turtle().unwrap();
+        assert_eq!(turtle.matches("kg:hasSibling").count(), 1, "{turtle}");
+        // The rules give the link in the other direction.
+        let ask = "ASK { ?l kg:name 'Leo' . ?a kg:name 'Ana' . ?l kg:hasSibling ?a }";
+        assert_eq!(g.query(ask).unwrap().rows[0][0], "true");
+        // Both persons see the other one as a sibling.
+        let siblings = g.relatives(&leo).unwrap();
+        assert_eq!(siblings.len(), 1);
+        assert_eq!(siblings[0].person.display_name(), "Ana");
+        assert_eq!(siblings[0].relation.label(), "Sibling");
     }
 }

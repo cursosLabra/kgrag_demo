@@ -589,6 +589,8 @@ The prefix `kg:` is `http://example.org/kg#`.
 | `rdfs:label`     | The name of a place, in English and Spanish. |
 
 We store only three family links: `hasParent`, `hasSibling` and `gender`.
+We store a sibling link in one direction only. A rule adds the other direction,
+because `kg:hasSibling` is a symmetric property (in OWL: `owl:SymmetricProperty`).
 Rules infer all other relations. See "Family rules" below.
 
 Example in Turtle:
