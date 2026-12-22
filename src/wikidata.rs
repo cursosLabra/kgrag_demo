@@ -148,6 +148,10 @@ pub trait PlaceService: Send + Sync {
     async fn place(&self, qid: &str) -> Result<Place>;
     /// Get the larger places that contain these places: province, region, country, continent.
     async fn hierarchy(&self, qids: &[String]) -> Result<Hierarchy>;
+    /// Find Wikidata properties (like `P1082`, population) that match some words.
+    async fn search_property(&self, _text: &str, _lang: Lang) -> Result<Vec<Candidate>> {
+        Err(Error::new("Wikidata is off."))
+    }
     /// Run any SPARQL query on the Wikidata Query Service. The SPARQL page uses it.
     async fn sparql(&self, _query: &str) -> Result<Table> {
         Err(Error::new("Wikidata is off."))
@@ -302,6 +306,35 @@ pub fn is_qid(text: &str) -> bool {
     text.len() > 1 && text.starts_with('Q') && text[1..].chars().all(|c| c.is_ascii_digit())
 }
 
+/// Return `true` if the text is a Wikidata property identifier like `P17`.
+pub fn is_pid(text: &str) -> bool {
+    text.len() > 1 && text.starts_with('P') && text[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+/// The prefixes that the Wikidata Query Service knows with no declaration.
+pub const WIKIDATA_PREFIXES: [(&str, &str); 10] = [
+    ("wd", "http://www.wikidata.org/entity/"),
+    ("wdt", "http://www.wikidata.org/prop/direct/"),
+    ("p", "http://www.wikidata.org/prop/"),
+    ("ps", "http://www.wikidata.org/prop/statement/"),
+    ("pq", "http://www.wikidata.org/prop/qualifier/"),
+    ("wikibase", "http://wikiba.se/ontology#"),
+    ("bd", "http://www.bigdata.com/rdf#"),
+    ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
+    ("schema", "http://schema.org/"),
+    ("xsd", "http://www.w3.org/2001/XMLSchema#"),
+];
+
+/// Check the syntax of a query for Wikidata, with no network call.
+/// It returns the error of the parser.
+pub fn check_query(query: &str) -> std::result::Result<(), String> {
+    let mut evaluator = oxigraph::sparql::SparqlEvaluator::new();
+    for (name, iri) in WIKIDATA_PREFIXES {
+        evaluator = evaluator.with_prefix(name, iri).map_err(|e| e.to_string())?;
+    }
+    evaluator.parse_query(query).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Get the identifier from a Wikidata IRI.
 pub fn qid_from_iri(iri: &str) -> Option<&str> {
     iri.strip_prefix(WD_ENTITY).filter(|q| is_qid(q))
@@ -316,7 +349,7 @@ pub fn parse_search(json: &Value) -> Vec<Candidate> {
         .iter()
         .filter_map(|item| {
             let qid = item["id"].as_str()?;
-            if !is_qid(qid) {
+            if !is_qid(qid) && !is_pid(qid) {
                 return None;
             }
             Some(Candidate {
@@ -544,6 +577,21 @@ impl PlaceService for WikidataClient {
         Ok(parse_search(&json))
     }
 
+    async fn search_property(&self, text: &str, lang: Lang) -> Result<Vec<Candidate>> {
+        let text = text.trim().to_lowercase();
+        let params = [
+            ("action", "wbsearchentities"),
+            ("search", text.as_str()),
+            ("language", lang.code()),
+            ("uselang", lang.code()),
+            ("type", "property"),
+            ("limit", "3"),
+            ("format", "json"),
+        ];
+        let json = self.get_json(&self.api, &params, None).await?;
+        Ok(parse_search(&json))
+    }
+
     async fn place(&self, qid: &str) -> Result<Place> {
         if !is_qid(qid) {
             return Err(Error::new(format!("'{qid}' is not a Wikidata identifier")));
@@ -601,6 +649,21 @@ impl PlaceService for NoPlaces {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn we_check_the_syntax_of_a_wikidata_query() {
+        let good = r#"SELECT ?p ?pLabel WHERE { VALUES ?p { wd:Q2807 } ?p wdt:P1082 ?n . SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }"#;
+        assert_eq!(check_query(good), Ok(()));
+        assert!(check_query("SELECT ?p WHERE { ?p wdt:P31 }").is_err());
+        assert!(is_pid("P1082") && !is_pid("Q1"));
+    }
+
+    #[test]
+    fn the_search_also_gives_properties() {
+        let json =
+            serde_json::json!({"search": [{"id": "P1082", "label": "population", "description": "number of people"}]});
+        assert_eq!(parse_search(&json)[0].qid, "P1082");
+    }
     use serde_json::json;
 
     #[test]

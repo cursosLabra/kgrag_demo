@@ -412,6 +412,31 @@ async fn the_grounding_phase_corrects_the_answer_and_explains_the_checks() {
 }
 
 #[tokio::test]
+async fn the_wikidata_method_shows_the_linked_ids_and_the_corrections() {
+    use kgrag_demo::fakes::{lima, madrid};
+    let (state, router) = app(&[
+        "```sparql\nSELECT ?p WHERE { VALUES ?p { wd:Q1234567 } ?p wdt:P1082 ?n }\n```",
+        "```sparql\nSELECT ?place ?population WHERE { VALUES ?place { wd:Q2807 wd:Q2868 } ?place wdt:P1082 ?population . } LIMIT 50\n```",
+        "Ana and Luis.",
+    ]);
+    for (name, place) in [("Ana", madrid()), ("Luis", lima())] {
+        let id = state.graph.add_student(name).unwrap();
+        state.graph.set_birth_place(&id, &place).unwrap();
+    }
+    let form = "question=Who+was+born+in+a+city+with+more+than+1+million+people%3F&mode=wikidata";
+    let (status, html) = post_body(&router, "/compare/ask", form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains(r#"<div class="a">Ana and Luis.</div>"#), "{html}");
+    assert!(html.contains("wd:Q2807 = Madrid. Born there: Ana."));
+    assert!(html.contains("The query uses identifiers that are not in LINKED ITEMS: wd:Q1234567."));
+    assert!(html.contains("3. Wikidata gave 2 rows:"));
+    assert!(html.contains("/sparql?target=wikidata&amp;query="));
+    // The method is in the menu of the chat page.
+    let (_, chat) = get(&router, "/chat").await;
+    assert!(chat.contains(r#"<option value="wikidata""#), "{chat}");
+}
+
+#[tokio::test]
 async fn with_no_grounding_the_answer_is_not_checked() {
     let (state, router) = app(&["Paco."]);
     state.graph.add_student("Paco").unwrap();

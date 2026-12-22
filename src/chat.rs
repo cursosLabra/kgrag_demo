@@ -165,11 +165,14 @@ pub enum Mode {
     /// RAG: a vector search finds texts made from the graph. The LLM answers with them.
     /// See the module `rag`.
     Rag,
+    /// The code links the names to Wikidata identifiers. The LLM writes a query for Wikidata.
+    /// See the module `wikidata_qa`.
+    Wikidata,
 }
 
 impl Mode {
-    pub fn all() -> [Mode; 4] {
-        [Mode::Graph, Mode::Sparql, Mode::Rag, Mode::Facts]
+    pub fn all() -> [Mode; 5] {
+        [Mode::Graph, Mode::Sparql, Mode::Wikidata, Mode::Rag, Mode::Facts]
     }
 
     /// A short key for web forms.
@@ -179,6 +182,7 @@ impl Mode {
             Mode::Sparql => "sparql",
             Mode::Facts => "facts",
             Mode::Rag => "rag",
+            Mode::Wikidata => "wikidata",
         }
     }
 
@@ -189,6 +193,9 @@ impl Mode {
             Mode::Sparql => "Knowledge graph: the LLM writes SPARQL + Wikidata (2 LLM calls)",
             Mode::Facts => "Fast: all facts as text (1 LLM call)",
             Mode::Rag => "RAG: a vector search finds texts made from the graph (1 LLM call)",
+            Mode::Wikidata => {
+                "Wikidata SPARQL: the code links the names, the LLM writes a Wikidata query (2 or more LLM calls)"
+            }
         }
     }
 
@@ -246,6 +253,8 @@ pub struct Trace {
     pub intent_json: Option<String>,
     /// The texts that the vector search found, with their similarity (RAG mode).
     pub retrieved: Vec<(f32, String)>,
+    /// The names and properties that the code linked to Wikidata identifiers (Wikidata mode).
+    pub linked: Vec<String>,
 }
 
 impl Trace {
@@ -381,6 +390,7 @@ impl ChatEngine {
             Mode::Sparql => self.ask_with_sparql(history, question).await?,
             Mode::Graph => self.ask_graph_first(history, question).await?,
             Mode::Rag => self.ask_rag(history, question).await?,
+            Mode::Wikidata => self.ask_wikidata(history, question).await?,
         };
         if let Some(timing) = regions {
             turn.trace.timings.insert(0, timing);

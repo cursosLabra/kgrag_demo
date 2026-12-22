@@ -821,6 +821,40 @@ fn trace(lang: Lang, turn: &Turn) -> String {
         );
         return out + &llm;
     }
+    if t.mode == Mode::Wikidata {
+        out += &p(tr(
+            lang,
+            "Wikidata method: the code linked the names to Wikidata identifiers. The LLM wrote a query for Wikidata. The code checked the query before Wikidata ran it.",
+        ));
+        let linked: String = t
+            .linked
+            .iter()
+            .map(|l| format!("<li><code>{}</code></li>", esc(l)))
+            .collect();
+        out += &format!("{}<ul>{linked}</ul>", p(tr(lang, "1. The linked identifiers:")));
+        if !t.errors.is_empty() {
+            let problems: String = t.errors.iter().map(|e| format!("<li>{}</li>", esc(e))).collect();
+            out += &format!(
+                r#"{}<ul class="error">{problems}</ul>"#,
+                p(tr(lang, "The code found these problems. The LLM corrected the query:"))
+            );
+        }
+        if let Some(q) = &t.sparql {
+            out += &format!(
+                r#"{}<pre>{}</pre><p><a href="{}">{}</a></p>"#,
+                p(tr(lang, "2. The query for Wikidata:")),
+                esc(q),
+                esc(&sparql_link(Target::Wikidata, q)),
+                tr(lang, "Open the query")
+            );
+        }
+        if let Some(tab) = &t.table {
+            let n = tab.rows.len().to_string();
+            out += &p(&trf(lang, "3. Wikidata gave {n} rows:", &[("n", &n)]));
+            out += &table(lang, tab);
+        }
+        return out + &llm;
+    }
     if t.mode == Mode::Graph {
         out += &p(tr(
             lang,

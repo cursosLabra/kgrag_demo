@@ -322,6 +322,7 @@ the code writes its facts from the graph.
    | `student` | Luis is a student | Class graph (`kg:Student`) |
    | `count` | 3 people were born in Spain | Class graph, with the regions |
    | `capital` | Lima is the capital of Peru | Wikidata (P36) |
+   | `wikidata` | The population of Lima is 9.7 million | Wikidata: any property, see below |
 
 4. If the code understands the question, it also runs the fixed query of the graph-first method.
    Then it finds the people that the answer forgot.
@@ -349,12 +350,68 @@ Each check has an **explanation**. Each step of the explanation tells where it c
 
 "Open the query" opens the query of the check on the SPARQL page.
 
+### Other facts: the `wikidata` type
+
+The LLM can add general knowledge to the answer, for example "Lima has 9.7 million people".
+For these facts, the LLM writes only words: `{"type": "wikidata", "subject": "Lima", "property": "population", "value": "9700000"}`.
+The LLM does not write SPARQL. The code does these steps:
+
+1. It finds the subject with the Wikidata search: Lima = `wd:Q2868`.
+2. It finds the property with the Wikidata search for properties: population = `wdt:P1082`.
+3. It runs a fixed query: `SELECT ?value ?valueLabel WHERE { wd:Q2868 wdt:P1082 ?value . ... }`.
+4. It compares the values. Names are the same if they are equal with no case and no accents,
+   or if they have the same Wikidata identifier. Numbers are the same if the difference is 2 % or less.
+
+If Wikidata has no property or no value, the result is CANNOT CHECK.
+
 Cost: one more LLM call to list the facts. If the answer needs a correction, two more LLM calls.
 The checks in the graph take some milliseconds.
 
 Limits:
-- The code checks only the six types of facts. Other facts get no check.
+- The code checks only the seven types of facts. Other facts get no check.
 - A small model can forget a fact in the list. Then the code does not check it.
+
+## The Wikidata SPARQL method: the LLM writes a query for Wikidata
+
+The LLM knows SPARQL, but a small model often invents Wikidata identifiers.
+For example, it writes `wd:Q123456` for Seville. Then the query is wrong.
+This method lets the code do the parts that the LLM does badly. These are the steps:
+
+1. **The code links the names** before the LLM writes the query:
+   - the birth places of the class graph, with the people born there:
+     `wd:Q8717 = Seville. Born there: Paco.`
+   - the other names in the question (words with a capital letter), with the Wikidata search;
+   - the properties: the Wikidata search for the other words of the question
+     (`population` gives `wdt:P1082`), and a short list of common properties.
+2. **The LLM writes the query**, with the linked identifiers and an example.
+3. **The code checks the query** before Wikidata runs it:
+   - the syntax, with the SPARQL parser of Oxigraph (no network call);
+   - the identifiers: each `wd:Q...` must be in the linked list.
+
+   If the query has a problem, or Wikidata gives no results, the LLM gets the problem
+   and writes the query again. It can try two more times.
+4. **The LLM writes the answer** with the class facts, the linked items and the Wikidata results.
+   The linked items tell the LLM which people were born in each place.
+
+On the chat page, set "Method" to **Wikidata SPARQL**.
+"How I found this" shows the linked identifiers, the problems, the query and the results.
+"Open the query" opens the query on the SPARQL page, with Wikidata as the target.
+
+Try: "Which students were born in a city with more than 1 million people?"
+
+Cost: 2 LLM calls, and one more call for each correction. Some Wikidata searches.
+This method needs Wikidata. Without a connection, it cannot answer.
+
+### Ideas to make Wikidata queries better
+
+The method uses the ideas of recent systems for questions over Knowledge Graphs:
+link the entities first, check the query, and repair it with the error.
+Other ideas, not in the demo:
+
+- Show 2 or 3 real triples for each property. Then the LLM sees how Wikidata uses it.
+- Choose the few-shot examples that are nearest to the question, with the RAG embedder.
+- Ask the LLM for JSON with a schema (for example the `format` field of Ollama).
+- Use a model fine-tuned for SPARQL. Small fine-tuned models can be better than larger general models.
 
 ## Compare two questions
 
@@ -648,6 +705,9 @@ Use the "Time" table to compare them on your computer.
 | `llama3.2:3b`        | 3B     | The default. Fast, but makes more SPARQL errors.             |
 | `qwen3:30b-a3b`      | 30B MoE | Uses only about 3B parameters for each token. Fast if you have about 20 GB of memory. |
 
+For the SPARQL methods, and most for the Wikidata SPARQL method, use a coder model of 7B or more.
+Models of 3B often write wrong Wikidata queries, also with the help of the code.
+
 Example:
 
 ```sh
@@ -897,6 +957,7 @@ cargo test
 | `src/rag.rs`          | The RAG method: texts from the graph, the vector index, the search. |
 | `src/embed.rs`        | The embedding models: Ollama, or a word count with no model. |
 | `src/grounding.rs`    | The grounding phase: list the facts of an answer, check them, explain them. |
+| `src/wikidata_qa.rs`  | The Wikidata SPARQL method: link the names, check and repair the query. |
 | `src/graph_qa.rs`     | The graph-first method: read the question, fixed queries, the answer. |
 | `src/checks.rs`       | The regions of the birth places, from Wikidata. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |

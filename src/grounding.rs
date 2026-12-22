@@ -49,6 +49,13 @@ pub enum Fact {
     },
     /// A city is the capital of a country.
     Capital { country: String, city: String },
+    /// Any other fact about a thing in Wikidata: the `property` of `subject` is `value`.
+    /// The code finds the identifiers with the Wikidata search. The LLM does not write SPARQL.
+    Wikidata {
+        subject: String,
+        property: String,
+        value: String,
+    },
 }
 
 impl Fact {
@@ -94,6 +101,15 @@ impl Fact {
                 lang,
                 "{city} is the capital of {country}",
                 &[("city", city), ("country", country)],
+            ),
+            Fact::Wikidata {
+                subject,
+                property,
+                value,
+            } => trf(
+                lang,
+                "The {property} of {subject} is {value}",
+                &[("property", property), ("subject", subject), ("value", value)],
             ),
         }
     }
@@ -223,6 +239,8 @@ The types of facts:
 {"type": "student", "person": "Luis"}                                 Luis is a student.
 {"type": "count", "place": "Spain", "number": 3, "students_only": false}   3 people were born in Spain.
 {"type": "capital", "country": "Peru", "city": "Lima"}                Lima is the capital of Peru.
+{"type": "wikidata", "subject": "Seville", "property": "population", "value": "690000"}   Other facts about places,
+                                                                      countries or other things: the property in simple words.
 
 "relation" is one of: father, mother, parent, brother, sister, sibling, son, daughter, child,
 grandfather, grandmother, grandparent, uncle, aunt, uncle_or_aunt, cousin, ancestor, descendant.
@@ -280,6 +298,15 @@ pub fn parse_facts(text: &str) -> Vec<Fact> {
             "capital" => field("country")
                 .zip(field("city"))
                 .map(|(country, city)| Fact::Capital { country, city }),
+            "wikidata" => (|| {
+                // A number can come as a JSON number.
+                let value = field("value").or_else(|| item["value"].as_number().map(|n| n.to_string()))?;
+                Some(Fact::Wikidata {
+                    subject: field("subject")?,
+                    property: field("property")?,
+                    value,
+                })
+            })(),
             _ => None,
         };
         if let Some(fact) = fact
@@ -299,16 +326,16 @@ pub fn mentions(text: &str, name: &str) -> bool {
 }
 
 /// A place that a fact names. It is in the graph, or only in Wikidata.
-struct Resolved {
+pub(crate) struct Resolved {
     /// The IRIs of the places in the graph with this name. Empty if the place is only in Wikidata.
-    iris: Vec<String>,
+    pub(crate) iris: Vec<String>,
     /// The Wikidata identifier, if we know it.
-    qid: Option<String>,
-    label: String,
+    pub(crate) qid: Option<String>,
+    pub(crate) label: String,
 }
 
 impl Resolved {
-    fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         match &self.qid {
             Some(q) => format!("{} (wd:{q})", self.label),
             None => self.label.clone(),
@@ -472,6 +499,11 @@ impl ChatEngine {
                 students_only,
             } => self.check_count(place, *number, *students_only, lang).await,
             Fact::Capital { country, city } => self.check_capital(country, city, lang).await,
+            Fact::Wikidata {
+                subject,
+                property,
+                value,
+            } => self.check_wikidata(subject, property, value, lang).await,
         };
         GroundCheck {
             fact: fact.text(lang),
@@ -483,7 +515,7 @@ impl ChatEngine {
     }
 
     /// Run a query on Wikidata and put it in the log.
-    async fn wikidata(&self, source: &'static str, query: &str) -> Result<Table> {
+    pub(crate) async fn wikidata(&self, source: &'static str, query: &str) -> Result<Table> {
         let started = Instant::now();
         let result = self.places.sparql(query).await;
         self.graph.query_log().record(LoggedQuery {
@@ -497,7 +529,7 @@ impl ChatEngine {
     }
 
     /// Find a place by its name: first in the graph, then in Wikidata.
-    async fn resolve(&self, name: &str, lang: Lang) -> Option<Resolved> {
+    pub(crate) async fn resolve(&self, name: &str, lang: Lang) -> Option<Resolved> {
         let local = self.graph.places_named(name);
         if let Some(first) = local.first() {
             return Some(Resolved {
@@ -897,6 +929,115 @@ impl ChatEngine {
     }
 }
 
+impl ChatEngine {
+    /// Check any fact with Wikidata. The code finds the subject and the property with the
+    /// Wikidata search, and runs a fixed query. It compares the values with the value of the fact.
+    async fn check_wikidata(&self, subject: &str, property: &str, value: &str, lang: Lang) -> Checked {
+        let Some(s) = self.resolve(subject, lang).await else {
+            return no_place(subject, lang);
+        };
+        let Some(sq) = s.qid.clone() else {
+            return no_place(subject, lang);
+        };
+        let found = self.places.search_property(property, lang).await.unwrap_or_default();
+        let Some(prop) = found.into_iter().find(|c| crate::wikidata::is_pid(&c.qid)) else {
+            let text = trf(
+                lang,
+                "Wikidata has no property for the words '{property}'.",
+                &[("property", property)],
+            );
+            return (Verdict::Unknown, vec![step_text(text, Source::Wikidata)], None);
+        };
+        let languages = match lang {
+            Lang::En => "en,es",
+            Lang::Es => "es,en",
+        };
+        let sparql = format!(
+            "SELECT ?value ?valueLabel WHERE {{ wd:{sq} wdt:{pid} ?value . SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"{languages}\". }} }} LIMIT 20",
+            pid = prop.qid
+        );
+        let query = Some((Target::Wikidata, sparql.clone()));
+        let Ok(table) = self.wikidata("Grounding: a fact in Wikidata", &sparql).await else {
+            return (Verdict::Unknown, Vec::new(), query);
+        };
+        let shown_property = format!("{} (wdt:{})", prop.label, prop.qid);
+        let values: Vec<(String, String)> = table
+            .rows
+            .iter()
+            .map(|row| {
+                let cell = row.first().cloned().unwrap_or_default();
+                let label = row
+                    .get(1)
+                    .filter(|l| !l.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| cell.clone());
+                (cell, label)
+            })
+            .collect();
+        if values.is_empty() {
+            let text = trf(
+                lang,
+                "Wikidata has no {property} for {subject}.",
+                &[("property", &shown_property), ("subject", &s.shown())],
+            );
+            return (Verdict::Unknown, vec![step_text(text, Source::Wikidata)], query);
+        }
+        let mut matched = values.iter().any(|(_, label)| same_value(label, value));
+        if !matched && values.iter().any(|(cell, _)| cell.starts_with("wd:")) {
+            // The value can have another name. We compare the identifiers.
+            if let Some(v) = self.resolve(value, lang).await.and_then(|v| v.qid) {
+                matched = values
+                    .iter()
+                    .any(|(cell, _)| cell.strip_prefix("wd:") == Some(v.as_str()));
+            }
+        }
+        let list: Vec<String> = values
+            .iter()
+            .map(|(cell, label)| {
+                if cell.starts_with("wd:") && label != cell {
+                    format!("{label} ({cell})")
+                } else {
+                    label.clone()
+                }
+            })
+            .collect();
+        let text = trf(
+            lang,
+            "Wikidata: the {property} of {subject} is {values}.",
+            &[
+                ("property", &shown_property),
+                ("subject", &s.shown()),
+                ("values", &list.join(", ")),
+            ],
+        );
+        let verdict = if matched { Verdict::Verified } else { Verdict::Wrong };
+        (verdict, vec![step_text(text, Source::Wikidata)], query)
+    }
+}
+
+/// `true` if two values are the same: the same text (case and accents ignored),
+/// or two numbers with a difference of 2 % or less. Populations change a little.
+fn same_value(wikidata: &str, fact: &str) -> bool {
+    if crate::graph::normalize(wikidata) == crate::graph::normalize(fact) {
+        return true;
+    }
+    let number = |t: &str| -> Option<f64> {
+        let digits: String = t.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+        // "3,400,000" and "3.400.000" are the same number. A decimal point with 1 or 2 digits stays.
+        let parts: Vec<&str> = digits.split('.').collect();
+        let clean = if parts.len() > 1 && parts.iter().skip(1).all(|p| p.len() == 3) {
+            parts.concat()
+        } else {
+            digits.clone()
+        };
+        clean.parse().ok()
+    };
+    match (number(wikidata), number(fact)) {
+        (Some(a), Some(b)) if a > 0.0 => ((a - b) / a).abs() <= 0.02,
+        _ => false,
+    }
+}
+
 type Checked = (Verdict, Vec<Step>, Option<(Target, String)>);
 
 fn step_text(text: String, source: Source) -> Step {
@@ -1142,6 +1283,55 @@ mod tests {
         })
         .await;
         assert_eq!(c.verdict, Verdict::Verified);
+    }
+
+    #[tokio::test]
+    async fn other_facts_are_checked_with_a_wikidata_query() {
+        let fact = |subject: &str, property: &str, value: &str| Fact::Wikidata {
+            subject: subject.into(),
+            property: property.into(),
+            value: value.into(),
+        };
+        let c = check(fact("Seville", "country", "Spain")).await;
+        assert_eq!(c.verdict, Verdict::Verified);
+        assert_eq!(
+            texts(&c),
+            ["Wikidata: the country (wdt:P17) of Seville (wd:Q8717) is Spain (wd:Q29)."]
+        );
+        let (target, query) = c.query.unwrap();
+        assert_eq!(target, Target::Wikidata);
+        assert!(query.starts_with("SELECT ?value ?valueLabel WHERE { wd:Q8717 wdt:P17 ?value ."));
+        assert!(crate::wikidata::check_query(&query).is_ok());
+        // Another name of the same item: the code compares the identifiers.
+        assert_eq!(check(fact("Lima", "country", "Perú")).await.verdict, Verdict::Verified);
+        assert_eq!(check(fact("Lima", "country", "Spain")).await.verdict, Verdict::Wrong);
+        // Numbers: a difference of 2 % or less is the same.
+        assert_eq!(
+            check(fact("Madrid", "population", "3,400,000")).await.verdict,
+            Verdict::Verified
+        );
+        assert_eq!(
+            check(fact("Madrid", "population", "3.35 million")).await.verdict,
+            Verdict::Wrong
+        );
+        assert_eq!(
+            check(fact("Madrid", "mayor", "Somebody")).await.verdict,
+            Verdict::Unknown
+        );
+        assert_eq!(check(fact("Madrid", "capital", "X")).await.verdict, Verdict::Unknown);
+    }
+
+    #[test]
+    fn values_are_the_same_with_other_formats() {
+        assert!(same_value("3400000", "3.400.000"));
+        assert!(same_value("3400000", "3,350,000"));
+        assert!(!same_value("3400000", "3,000,000"));
+        assert!(same_value("Perú", "peru"));
+        let facts = parse_facts(
+            r#"{"facts": [{"type": "wikidata", "subject": "Lima", "property": "population", "value": 9700000}]}"#,
+        );
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].text(Lang::En), "The population of Lima is 9700000");
     }
 
     #[tokio::test]

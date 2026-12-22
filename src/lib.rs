@@ -26,3 +26,4 @@ pub mod sparql_log;
 pub mod viz;
 pub mod web;
 pub mod wikidata;
+pub mod wikidata_qa;

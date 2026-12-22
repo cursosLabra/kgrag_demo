@@ -392,6 +392,51 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("Similarity", "Similitud"),
     ("Text", "Texto"),
+    // The Wikidata method and the Wikidata facts of the grounding phase
+    (
+        "Wikidata method: the code linked the names to Wikidata identifiers. The LLM wrote a query for Wikidata. The code checked the query before Wikidata ran it.",
+        "Método Wikidata: el código enlazó los nombres con identificadores de Wikidata. El LLM escribió una consulta para Wikidata. El código comprobó la consulta antes de que Wikidata la ejecutara.",
+    ),
+    ("1. The linked identifiers:", "1. Los identificadores enlazados:"),
+    (
+        "The code found these problems. The LLM corrected the query:",
+        "El código encontró estos problemas. El LLM corrigió la consulta:",
+    ),
+    ("2. The query for Wikidata:", "2. La consulta para Wikidata:"),
+    ("3. Wikidata gave {n} rows:", "3. Wikidata dio {n} filas:"),
+    (
+        "The {property} of {subject} is {value}",
+        "{property} de {subject}: {value}",
+    ),
+    (
+        "Wikidata has no property for the words '{property}'.",
+        "Wikidata no tiene una propiedad para las palabras «{property}».",
+    ),
+    (
+        "Wikidata has no {property} for {subject}.",
+        "Wikidata no tiene {property} para {subject}.",
+    ),
+    (
+        "Wikidata: the {property} of {subject} is {values}.",
+        "Wikidata: {property} de {subject}: {values}.",
+    ),
+    (
+        "Wikidata SPARQL: the code links the names, the LLM writes a Wikidata query (2 or more LLM calls)",
+        "SPARQL de Wikidata: el código enlaza los nombres, el LLM escribe una consulta para Wikidata (2 o más llamadas al LLM)",
+    ),
+    (
+        "Code links the names to Wikidata identifiers",
+        "El código enlaza los nombres con identificadores de Wikidata",
+    ),
+    (
+        "LLM writes the Wikidata query",
+        "El LLM escribe la consulta para Wikidata",
+    ),
+    (
+        "LLM corrects the Wikidata query",
+        "El LLM corrige la consulta para Wikidata",
+    ),
+    ("Wikidata runs the query", "Wikidata ejecuta la consulta"),
     // The grounding phase
     (
         "The answer had no facts that the code can check.",

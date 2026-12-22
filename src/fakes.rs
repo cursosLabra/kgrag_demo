@@ -2,6 +2,7 @@
 //! They do not use the network. Thus the tests are fast and stable.
 
 use crate::error::{Error, Result};
+use crate::i18n::Lang;
 use crate::llm::{Llm, Message, Reply};
 use crate::wikidata::{Candidate, Hierarchy, Place, PlaceService, WD_ENTITY};
 use async_trait::async_trait;
@@ -124,6 +125,16 @@ pub fn fake_hierarchy() -> Hierarchy {
     h
 }
 
+/// Some facts of the fake Wikidata: subject, property, value, label of the value.
+pub const FAKE_FACTS: [(&str, &str, &str, &str); 6] = [
+    ("Q8717", "P17", "wd:Q29", "Spain"),
+    ("Q2807", "P17", "wd:Q29", "Spain"),
+    ("Q2868", "P17", "wd:Q419", "Peru"),
+    ("Q2807", "P1082", "3400000", "3400000"),
+    ("Q8717", "P1082", "690000", "690000"),
+    ("Q2868", "P1082", "9700000", "9700000"),
+];
+
 /// A fake Wikidata that knows Madrid, Seville, Lima and their regions.
 /// It counts the calls to `place`.
 #[derive(Default)]
@@ -157,6 +168,23 @@ impl PlaceService for FakeWikidata {
             .collect())
     }
 
+    async fn search_property(&self, text: &str, _lang: Lang) -> Result<Vec<Candidate>> {
+        let found = match crate::graph::normalize(text).as_str() {
+            "country" | "pais" => Some(("P17", "country")),
+            "capital" => Some(("P36", "capital")),
+            "population" | "poblacion" | "people" | "inhabitants" => Some(("P1082", "population")),
+            _ => None,
+        };
+        Ok(found
+            .map(|(pid, label)| Candidate {
+                qid: pid.into(),
+                label: label.into(),
+                description: String::new(),
+            })
+            .into_iter()
+            .collect())
+    }
+
     async fn place(&self, qid: &str) -> Result<Place> {
         self.place_calls.fetch_add(1, Ordering::SeqCst);
         match qid {
@@ -183,6 +211,42 @@ impl PlaceService for FakeWikidata {
                 .collect();
             return Ok(crate::graph::Table {
                 columns: vec!["place".into()],
+                rows,
+            });
+        }
+        // A value query of the grounding phase: `wd:S wdt:P ?value`.
+        if let Some(rest) = query.split("WHERE { wd:").nth(1)
+            && query.contains("?value")
+        {
+            let mut words = rest.split_whitespace();
+            let subject = words.next().unwrap_or_default();
+            let property = words.next().unwrap_or_default().trim_start_matches("wdt:");
+            let rows = FAKE_FACTS
+                .iter()
+                .filter(|(s, p, _, _)| *s == subject && *p == property)
+                .map(|(_, _, value, label)| vec![value.to_string(), label.to_string()])
+                .collect();
+            return Ok(crate::graph::Table {
+                columns: vec!["value".into(), "valueLabel".into()],
+                rows,
+            });
+        }
+        // The population (P1082) of the places in `VALUES ?place { ... }`.
+        if query.contains("wdt:P1082") {
+            let values = query.split("VALUES ?place {").nth(1).and_then(|v| v.split('}').next());
+            let rows = values
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|v| v.strip_prefix("wd:"))
+                .filter_map(|q| {
+                    FAKE_FACTS
+                        .iter()
+                        .find(|(s, p, _, _)| *s == q && *p == "P1082")
+                        .map(|(_, _, n, _)| vec![format!("wd:{q}"), n.to_string()])
+                })
+                .collect();
+            return Ok(crate::graph::Table {
+                columns: vec!["place".into(), "population".into()],
                 rows,
             });
         }
