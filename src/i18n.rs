@@ -369,6 +369,33 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Graph gives all facts as text",
         "El grafo da todos los hechos como texto",
     ),
+    // The RAG method
+    (
+        "RAG: a vector search finds texts made from the graph (1 LLM call)",
+        "RAG: una búsqueda vectorial encuentra textos hechos con el grafo (1 llamada al LLM)",
+    ),
+    (
+        "Graph gives the texts for the index",
+        "El grafo da los textos para el índice",
+    ),
+    (
+        "Embedding model makes vectors for new texts",
+        "El modelo de embeddings hace vectores para los textos nuevos",
+    ),
+    (
+        "Vector search finds the nearest texts",
+        "La búsqueda vectorial encuentra los textos más cercanos",
+    ),
+    (
+        "RAG method: the code wrote texts from the graph. A vector search found the texts nearest to the question. The LLM wrote the answer with these texts.",
+        "Método RAG: el código escribió textos con el grafo. Una búsqueda vectorial encontró los textos más cercanos a la pregunta. El LLM escribió la respuesta con estos textos.",
+    ),
+    (
+        "The vector search found {n} texts:",
+        "La búsqueda vectorial encontró {n} textos:",
+    ),
+    ("Similarity", "Similitud"),
+    ("Text", "Texto"),
     // The graph-first method
     (
         "Graph first: the code finds the answer in the graph and Wikidata (0 or 1 LLM calls)",

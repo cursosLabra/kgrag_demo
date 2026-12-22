@@ -43,7 +43,9 @@ pub type AppState = Arc<App>;
 
 impl App {
     pub fn new(graph: FamilyGraph, llm: Arc<dyn Llm>, places: Arc<dyn PlaceService>, wikidata_on: bool) -> AppState {
-        let engine = ChatEngine::new(graph.clone(), llm, places.clone());
+        // The tests use the word embedder: it needs no model.
+        let engine =
+            ChatEngine::new(graph.clone(), llm, places.clone()).with_rag(Arc::new(crate::embed::WordEmbedder), None);
         Arc::new(App {
             graph,
             places,
@@ -56,13 +58,16 @@ impl App {
     }
 
     /// Make the app from the LLM settings. The debug page can then test the LLM API.
+    /// `embedder` and `index_file` are for the RAG method.
     pub fn from_config(
         graph: FamilyGraph,
         llm_config: LlmConfig,
         places: Arc<dyn PlaceService>,
         wikidata_on: bool,
+        embedder: Arc<dyn crate::embed::Embedder>,
+        index_file: Option<std::path::PathBuf>,
     ) -> AppState {
-        let engine = ChatEngine::new(graph.clone(), llm_config.build(), places.clone());
+        let engine = ChatEngine::new(graph.clone(), llm_config.build(), places.clone()).with_rag(embedder, index_file);
         Arc::new(App {
             graph,
             places,

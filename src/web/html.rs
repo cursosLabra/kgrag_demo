@@ -791,6 +791,25 @@ fn trace(lang: Lang, turn: &Turn) -> String {
         ));
         return out + &llm;
     }
+    if t.mode == Mode::Rag {
+        out += &p(tr(
+            lang,
+            "RAG method: the code wrote texts from the graph. A vector search found the texts nearest to the question. The LLM wrote the answer with these texts.",
+        ));
+        let n = t.retrieved.len().to_string();
+        out += &p(&trf(lang, "The vector search found {n} texts:", &[("n", &n)]));
+        let rows: String = t
+            .retrieved
+            .iter()
+            .map(|(score, text)| format!(r#"<tr><td class="num">{score:.3}</td><td>{}</td></tr>"#, esc(text)))
+            .collect();
+        out += &format!(
+            r#"<div class="scroll"><table><tr><th>{}</th><th>{}</th></tr>{rows}</table></div>"#,
+            tr(lang, "Similarity"),
+            tr(lang, "Text"),
+        );
+        return out + &llm;
+    }
     if t.mode == Mode::Graph {
         out += &p(tr(
             lang,

@@ -256,6 +256,51 @@ A clear question needs no LLM call. Then the answer takes some milliseconds.
 A question that the LLM must read needs one short LLM call.
 To add a new type of question, add an intent, a fixed query and a test in `src/graph_qa.rs`.
 
+## The RAG method: compare with a vector database
+
+RAG means Retrieval Augmented Generation. It is a common way to give data to an LLM.
+The demo has a RAG method to compare it with the graph methods.
+
+1. The code writes short texts from the graph:
+   - one text for each person, with the family (also the inferred links) and the birth place with its regions,
+   - one text for each place with births, also for the regions ("People born in Andalusia: ..."),
+   - one text for the class.
+2. An embedding model makes a vector for each text. The vectors are in a small vector index
+   in the program. The index is also in the file `data/vectors.json`, next to the data file.
+   After a change in the graph, only the new texts get new vectors.
+3. For a question, the code makes a vector for the question.
+   It finds the 6 texts with the nearest vectors (cosine similarity).
+4. The LLM writes the answer with these texts (1 LLM call).
+
+"How I found this" shows the texts and their similarity.
+
+Install the default embedding model once:
+
+```bash
+ollama pull nomic-embed-text
+```
+
+| Variable         | Default                  | Meaning |
+|------------------|--------------------------|---------|
+| `EMBED_PROVIDER` | `ollama`                 | `ollama`, or `words`: a simple word count with no model |
+| `EMBED_MODEL`    | `nomic-embed-text`       | Any Ollama embedding model, for example `bge-m3` |
+| `EMBED_URL`      | `http://localhost:11434` | The Ollama server for the embeddings |
+
+The embeddings are always local. The class data does not go to the Internet for the index.
+`nomic-embed-text` works best in English. For questions in Spanish, also try a multilingual model like `bge-m3`.
+With another model, the program makes all the vectors again.
+
+### What to compare
+
+On the Compare page, choose "Graph first" in A and "RAG" in B. Ask the same question. Look at:
+
+- **Correctness.** The graph-first method uses all the data. RAG gives only 6 texts to the LLM.
+  A question about many persons ("How many students were born in Europe?") needs many texts.
+  The LLM can also count or read the texts wrongly.
+- **Time.** RAG needs one LLM call with a long prompt. A clear question in the graph-first method needs no LLM call.
+- **Flexibility.** RAG can answer questions that have no fixed query.
+  The graph-first method then uses the SPARQL method.
+
 ## The strict method: check the facts
 
 An LLM can make mistakes.
@@ -819,6 +864,8 @@ cargo test
 | `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
 | `src/debug.rs`        | The debug tool for the LLM settings.                   |
 | `src/i18n.rs`         | The languages, the content negotiation and the Spanish texts. |
+| `src/rag.rs`          | The RAG method: texts from the graph, the vector index, the search. |
+| `src/embed.rs`        | The embedding models: Ollama, or a word count with no model. |
 | `src/graph_qa.rs`     | The graph-first method: read the question, fixed queries, the answer. |
 | `src/checks.rs`       | The regions from Wikidata and the check of the claims. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |

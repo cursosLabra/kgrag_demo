@@ -191,11 +191,14 @@ pub enum Mode {
     /// Like `Facts`, but the code checks each fact of the answer with Wikidata.
     /// If a fact is wrong, the LLM writes the answer again.
     Verified,
+    /// RAG: a vector search finds texts made from the graph. The LLM answers with them.
+    /// See the module `rag`.
+    Rag,
 }
 
 impl Mode {
-    pub fn all() -> [Mode; 4] {
-        [Mode::Graph, Mode::Sparql, Mode::Facts, Mode::Verified]
+    pub fn all() -> [Mode; 5] {
+        [Mode::Graph, Mode::Sparql, Mode::Rag, Mode::Facts, Mode::Verified]
     }
 
     /// A short key for web forms.
@@ -205,6 +208,7 @@ impl Mode {
             Mode::Sparql => "sparql",
             Mode::Facts => "facts",
             Mode::Verified => "verified",
+            Mode::Rag => "rag",
         }
     }
 
@@ -215,6 +219,7 @@ impl Mode {
             Mode::Sparql => "Knowledge graph: the LLM writes SPARQL + Wikidata (2 LLM calls)",
             Mode::Facts => "Fast: all facts as text (1 LLM call)",
             Mode::Verified => "Strict: facts as text, then check the facts with Wikidata (1 or 2 LLM calls)",
+            Mode::Rag => "RAG: a vector search finds texts made from the graph (1 LLM call)",
         }
     }
 
@@ -278,6 +283,8 @@ pub struct Trace {
     pub understood: Option<String>,
     /// The question as JSON (graph-first mode). The LLM sees it for the next questions.
     pub intent_json: Option<String>,
+    /// The texts that the vector search found, with their similarity (RAG mode).
+    pub retrieved: Vec<(f32, String)>,
 }
 
 impl Trace {
@@ -355,6 +362,8 @@ pub struct ChatEngine {
     cache: Mutex<HashMap<String, Place>>,
     /// The birth places that we already asked Wikidata about, for their regions.
     regions_tried: tokio::sync::Mutex<HashSet<String>>,
+    /// The vector index of the RAG method. `None` if there is no embedding model.
+    pub rag: Option<crate::rag::VectorIndex>,
 }
 
 impl ChatEngine {
@@ -365,7 +374,18 @@ impl ChatEngine {
             places,
             cache: Mutex::new(HashMap::new()),
             regions_tried: tokio::sync::Mutex::new(HashSet::new()),
+            rag: None,
         }
+    }
+
+    /// Use the RAG method with this embedding model. `index_file` keeps the vectors.
+    pub fn with_rag(
+        mut self,
+        embedder: Arc<dyn crate::embed::Embedder>,
+        index_file: Option<std::path::PathBuf>,
+    ) -> Self {
+        self.rag = Some(crate::rag::VectorIndex::new(embedder, index_file));
+        self
     }
 
     /// Answer a question with the default mode (graph first). `history` has the earlier turns.
@@ -391,6 +411,7 @@ impl ChatEngine {
             }
             Mode::Sparql => self.ask_with_sparql(history, question).await?,
             Mode::Graph => self.ask_graph_first(history, question).await?,
+            Mode::Rag => self.ask_rag(history, question).await?,
         };
         if let Some(timing) = regions {
             turn.trace.timings.insert(0, timing);

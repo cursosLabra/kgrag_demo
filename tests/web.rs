@@ -576,6 +576,8 @@ fn debug_app(base_url: &str, key: &str) -> Router {
         config,
         Arc::new(FakeWikidata::default()),
         true,
+        Arc::new(kgrag_demo::embed::WordEmbedder),
+        None,
     );
     router(state)
 }
@@ -844,4 +846,21 @@ async fn the_graph_first_method_finds_the_cities_in_a_region_with_no_llm() {
     .await;
     assert!(html.contains("Personas nacidas en Andalucía: 1."), "{html}");
     assert!(html.contains("La consulta SPARQL fija"));
+}
+
+#[tokio::test]
+async fn the_rag_method_shows_the_texts_that_it_found() {
+    let (state, router) = app(&["Ana was born in Seville."]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    state
+        .graph
+        .set_birth_place(&ana, &kgrag_demo::fakes::seville())
+        .unwrap();
+    let (status, html) = post_body(&router, "/compare/ask", "question=Where+was+Ana+born%3F&mode=rag").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Ana was born in Seville."));
+    assert!(html.contains("The vector search found"));
+    assert!(html.contains("Ana (person:p1) is a student."), "{html}");
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains(r#"<option value="rag">"#));
 }

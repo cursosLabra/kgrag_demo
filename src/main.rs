@@ -50,13 +50,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Arc::new(NoPlaces)
     };
-    let app = App::from_config(graph, config.llm.clone(), places, config.wikidata);
+    let embedder = config.embed.build();
+    let app = App::from_config(
+        graph,
+        config.llm.clone(),
+        places,
+        config.wikidata,
+        embedder.clone(),
+        Some(config.index_file()),
+    );
     println!("Data file: {}", config.data_file.display());
     println!("LLM: {}", app.engine.llm.name());
     if let Some(note) = config.llm.privacy_note() {
         println!("{note}");
     }
     println!("Wikidata: {}", if config.wikidata { "on" } else { "off" });
+    println!(
+        "Embeddings for the RAG method: {} (index: {})",
+        embedder.name(),
+        config.index_file().display()
+    );
     println!("Test the LLM settings: http://localhost:{}/debug", config.port);
 
     if config.warm_up {

@@ -1,6 +1,7 @@
 //! The settings of the application.
 //! All settings come from environment variables. All have a default.
 
+use crate::embed::EmbedConfig;
 use crate::error::Result;
 use crate::llm::LlmConfig;
 use std::path::PathBuf;
@@ -18,6 +19,15 @@ pub struct Config {
     pub warm_up: bool,
     /// The LLM settings. See `LlmConfig::from_lookup`.
     pub llm: LlmConfig,
+    /// The embedding settings for the RAG method. See `EmbedConfig::from_lookup`.
+    pub embed: EmbedConfig,
+}
+
+impl Config {
+    /// The file of the vector index: next to the data file. Thus it is also in `data/`.
+    pub fn index_file(&self) -> PathBuf {
+        self.data_file.with_file_name("vectors.json")
+    }
 }
 
 impl Config {
@@ -39,6 +49,7 @@ impl Config {
             wikidata,
             warm_up,
             llm: LlmConfig::from_lookup(&get)?,
+            embed: EmbedConfig::from_lookup(&get)?,
         })
     }
 }
@@ -54,6 +65,7 @@ mod tests {
         assert_eq!(config.data_file, PathBuf::from("data/graph.ttl"));
         assert!(config.wikidata);
         assert!(config.warm_up);
+        assert_eq!(config.index_file(), PathBuf::from("data/vectors.json"));
     }
 
     #[test]
