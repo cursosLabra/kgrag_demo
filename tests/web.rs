@@ -208,7 +208,7 @@ async fn the_family_graph_page_uses_rudof() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("Family graph of Ana"));
     assert!(html.contains(&format!(
-        r#"src="/students/{ana}/graph.html?depth=2&engine=d3&layout=force"#
+        r#"src="/students/{ana}/graph.html?depth=2&engine=d3&layout=layered"#
     )));
     assert!(html.contains("&quot;Juan&quot;"));
     let (status, diagram) = get(&router, &format!("/students/{ana}/graph.html?depth=2&engine=d3")).await;

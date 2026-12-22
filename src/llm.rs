@@ -301,6 +301,10 @@ pub struct OpenAiCompatible {
     base_url: String,
     model: String,
     api_key: Option<String>,
+    /// The name of the service in the page, for example "openai" or "gemini".
+    label: String,
+    /// For reasoning models: "none", "minimal", "low", "medium" or "high".
+    reasoning_effort: Option<String>,
 }
 
 impl OpenAiCompatible {
@@ -312,12 +316,25 @@ impl OpenAiCompatible {
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             api_key,
+            label: "openai-compatible".to_string(),
+            reasoning_effort: None,
         }
+    }
+
+    /// Set the name of the service and the reasoning effort.
+    pub fn with_options(mut self, label: &str, reasoning_effort: Option<String>) -> Self {
+        self.label = label.to_string();
+        self.reasoning_effort = reasoning_effort;
+        self
     }
 
     /// The JSON body for the `/chat/completions` endpoint.
     pub fn request_body(&self, messages: &[Message]) -> Value {
-        json!({"model": self.model, "messages": messages_json(messages), "temperature": 0})
+        let mut body = json!({"model": self.model, "messages": messages_json(messages), "temperature": 0});
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        body
     }
 
     /// Get the text and the numbers from the JSON answer.
@@ -362,7 +379,121 @@ impl Llm for OpenAiCompatible {
     }
 
     fn name(&self) -> String {
-        format!("openai-compatible / {}", self.model)
+        format!("{} / {}", self.label, self.model)
+    }
+}
+
+// ----- Anthropic -----
+
+/// A client for the Anthropic Messages API (Claude models).
+pub struct Anthropic {
+    http: reqwest::Client,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+}
+
+/// The maximum number of output tokens for one answer.
+const ANTHROPIC_MAX_TOKENS: u32 = 2048;
+
+impl Anthropic {
+    /// `base_url` is the part before `/v1/messages`, for example `https://api.anthropic.com`.
+    pub fn new(base_url: &str, model: &str, api_key: Option<String>) -> Self {
+        Anthropic {
+            http: http_client(),
+            base_url: base_url.trim_end_matches('/').to_string(),
+            model: model.to_string(),
+            api_key,
+        }
+    }
+
+    /// The JSON body for `/v1/messages`.
+    /// The API takes the system text in a separate field.
+    /// We mark the system text for the prompt cache. The facts are in it, and they do not change often.
+    pub fn request_body(&self, messages: &[Message]) -> Value {
+        let system: Vec<&str> = messages
+            .iter()
+            .filter(|m| m.role == Role::System)
+            .map(|m| m.content.as_str())
+            .collect();
+        let chat: Vec<&Message> = messages.iter().filter(|m| m.role != Role::System).collect();
+        let mut body = json!({
+            "model": self.model,
+            "max_tokens": ANTHROPIC_MAX_TOKENS,
+            "messages": chat.iter().map(|m| json!({"role": m.role.as_str(), "content": m.content})).collect::<Vec<_>>(),
+        });
+        if !system.is_empty() {
+            body["system"] = json!([{
+                "type": "text",
+                "text": system.join("\n\n"),
+                "cache_control": {"type": "ephemeral"}
+            }]);
+        }
+        body
+    }
+
+    /// Get the text and the numbers from the JSON answer.
+    pub fn parse_response(json: &Value) -> Result<Reply> {
+        if json["type"] == "error" || json["error"].is_object() {
+            let message = json["error"]["message"].as_str().unwrap_or("unknown error");
+            return Err(Error::new(format!("Anthropic API error: {message}")));
+        }
+        let blocks = json["content"]
+            .as_array()
+            .ok_or_else(|| Error::new("The answer of the Anthropic API has no content."))?;
+        let block_text = |kind: &str, field: &str| -> String {
+            blocks
+                .iter()
+                .filter(|b| b["type"] == kind)
+                .filter_map(|b| b[field].as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        let text = block_text("text", "text");
+        let thinking = block_text("thinking", "thinking");
+        let u = &json["usage"];
+        // The prompt has three parts: new tokens, tokens read from the cache, tokens written to the cache.
+        let prompt = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+            .iter()
+            .filter_map(|k| u[*k].as_u64())
+            .reduce(|a, b| a + b);
+        let usage = Usage {
+            prompt_tokens: prompt,
+            output_tokens: u["output_tokens"].as_u64(),
+            thinking_chars: thinking.trim().chars().count(),
+            ..Usage::default()
+        };
+        Ok(Reply {
+            text: text.trim().to_string(),
+            usage,
+        })
+    }
+}
+
+#[async_trait]
+impl Llm for Anthropic {
+    async fn chat(&self, messages: &[Message]) -> Result<Reply> {
+        let url = format!("{}/v1/messages", self.base_url);
+        let mut request = self
+            .http
+            .post(&url)
+            .header("anthropic-version", "2023-06-01")
+            .json(&self.request_body(messages));
+        if let Some(key) = &self.api_key {
+            request = request.header("x-api-key", key);
+        }
+        let response = request.send().await.map_err(|e| {
+            Error::new(format!(
+                "Cannot connect to the Anthropic API at {}. ({e})",
+                self.base_url
+            ))
+        })?;
+        let json: Value = response.json().await?;
+        Self::parse_response(&json)
+    }
+
+    fn name(&self) -> String {
+        format!("anthropic / {}", self.model)
     }
 }
 
@@ -371,8 +502,45 @@ impl Llm for OpenAiCompatible {
 /// The type of LLM server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
+    /// A local Ollama server.
     Ollama,
+    /// OpenAI, or any server with the OpenAI `/chat/completions` API.
     OpenAi,
+    /// Google Gemini, through its OpenAI-compatible endpoint.
+    Gemini,
+    /// Anthropic Claude, through the Messages API.
+    Anthropic,
+}
+
+impl Provider {
+    /// The default address, the default model and the extra variable for the API key.
+    fn defaults(self) -> (&'static str, &'static str, &'static [&'static str]) {
+        match self {
+            Provider::Ollama => ("http://localhost:11434", "llama3.2", &[]),
+            Provider::OpenAi => ("https://api.openai.com/v1", "gpt-4o-mini", &["OPENAI_API_KEY"]),
+            Provider::Gemini => (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "gemini-flash-latest",
+                &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            ),
+            Provider::Anthropic => ("https://api.anthropic.com", "claude-haiku-5-5", &["ANTHROPIC_API_KEY"]),
+        }
+    }
+
+    /// The value for `LLM_PROVIDER`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Provider::Ollama => "ollama",
+            Provider::OpenAi => "openai",
+            Provider::Gemini => "gemini",
+            Provider::Anthropic => "anthropic",
+        }
+    }
+
+    /// `true` if the data goes to a service on the Internet.
+    pub fn is_cloud(self) -> bool {
+        self != Provider::Ollama
+    }
 }
 
 /// The settings of the LLM.
@@ -386,6 +554,8 @@ pub struct LlmConfig {
     pub think: Option<bool>,
     /// How long Ollama keeps the model in memory. Only for Ollama.
     pub keep_alive: String,
+    /// The reasoning effort. Only for OpenAI and Gemini.
+    pub reasoning_effort: Option<String>,
 }
 
 impl LlmConfig {
@@ -393,38 +563,64 @@ impl LlmConfig {
     ///
     /// | Variable       | Default                                              |
     /// |----------------|------------------------------------------------------|
-    /// | `LLM_PROVIDER` | `ollama` (the other value is `openai`)               |
-    /// | `LLM_BASE_URL` | `http://localhost:11434` or `https://api.openai.com/v1` |
-    /// | `LLM_MODEL`    | `llama3.2` or `gpt-4o-mini`                          |
-    /// | `LLM_API_KEY`  | no key                                               |
+    /// | `LLM_PROVIDER` | `ollama`, `openai`, `gemini` or `anthropic`          |
+    /// | `LLM_BASE_URL` | the address of the provider                          |
+    /// | `LLM_MODEL`    | a small model of the provider                        |
+    /// | `LLM_API_KEY`  | `OPENAI_API_KEY`, `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` |
     /// | `LLM_THINK`    | the default of the model (`off` stops thinking)      |
     /// | `LLM_KEEP_ALIVE` | `30m`                                              |
+    /// | `LLM_REASONING_EFFORT` | no value (OpenAI and Gemini only)            |
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let get = |key: &str| get(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let provider = match get("LLM_PROVIDER").as_deref().map(str::to_lowercase).as_deref() {
             None | Some("ollama") => Provider::Ollama,
             Some("openai") | Some("openai-compatible") => Provider::OpenAi,
+            Some("gemini") | Some("google") => Provider::Gemini,
+            Some("anthropic") | Some("claude") => Provider::Anthropic,
             Some(other) => {
                 return Err(Error::new(format!(
-                    "Unknown LLM_PROVIDER '{other}'. Use 'ollama' or 'openai'."
+                    "Unknown LLM_PROVIDER '{other}'. Use 'ollama', 'openai', 'gemini' or 'anthropic'."
                 )));
             }
         };
-        let (url, model) = match provider {
-            Provider::Ollama => ("http://localhost:11434", "llama3.2"),
-            Provider::OpenAi => ("https://api.openai.com/v1", "gpt-4o-mini"),
-        };
+        let (url, model, key_names) = provider.defaults();
+        let base_url = get("LLM_BASE_URL").unwrap_or_else(|| url.to_string());
+        let api_key = get("LLM_API_KEY").or_else(|| key_names.iter().find_map(|k| get(k)));
+        // A cloud API needs a key. A local OpenAI-compatible server (LM Studio, vLLM) does not.
+        let local = base_url.contains("localhost") || base_url.contains("127.0.0.1");
+        if api_key.is_none() && provider.is_cloud() && !local {
+            let names: Vec<&str> = std::iter::once("LLM_API_KEY")
+                .chain(key_names.iter().copied())
+                .collect();
+            return Err(Error::new(format!(
+                "The provider '{}' needs an API key. Set one of these variables: {}.",
+                provider.key(),
+                names.join(", ")
+            )));
+        }
         Ok(LlmConfig {
             provider,
-            base_url: get("LLM_BASE_URL").unwrap_or_else(|| url.to_string()),
+            base_url,
             model: get("LLM_MODEL").unwrap_or_else(|| model.to_string()),
-            api_key: get("LLM_API_KEY"),
+            api_key,
             think: match get("LLM_THINK").as_deref().map(str::to_lowercase).as_deref() {
                 None => None,
                 Some("off" | "false" | "0" | "no") => Some(false),
                 Some(_) => Some(true),
             },
             keep_alive: get("LLM_KEEP_ALIVE").unwrap_or_else(|| "30m".to_string()),
+            reasoning_effort: get("LLM_REASONING_EFFORT").map(|e| e.to_lowercase()),
+        })
+    }
+
+    /// A warning for the console if the class data goes to the Internet.
+    pub fn privacy_note(&self) -> Option<String> {
+        let local = self.base_url.contains("localhost") || self.base_url.contains("127.0.0.1");
+        (self.provider.is_cloud() && !local).then(|| {
+            format!(
+                "Note: the LLM is a cloud API ({}). The questions and the class facts (first names and birth places) go to it.",
+                self.base_url
+            )
         })
     }
 
@@ -434,7 +630,11 @@ impl LlmConfig {
             Provider::Ollama => {
                 Arc::new(Ollama::new(&self.base_url, &self.model).with_options(&self.keep_alive, self.think))
             }
-            Provider::OpenAi => Arc::new(OpenAiCompatible::new(&self.base_url, &self.model, self.api_key.clone())),
+            Provider::OpenAi | Provider::Gemini => Arc::new(
+                OpenAiCompatible::new(&self.base_url, &self.model, self.api_key.clone())
+                    .with_options(self.provider.key(), self.reasoning_effort.clone()),
+            ),
+            Provider::Anthropic => Arc::new(Anthropic::new(&self.base_url, &self.model, self.api_key.clone())),
         }
     }
 }
@@ -471,6 +671,100 @@ mod tests {
         assert_eq!(config.base_url, "https://api.openai.com/v1");
         assert_eq!(config.model, "my-model");
         assert_eq!(config.api_key.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn gemini_uses_its_openai_endpoint_and_its_own_key_name() {
+        let config =
+            LlmConfig::from_lookup(lookup(&[("LLM_PROVIDER", "gemini"), ("GEMINI_API_KEY", "g-key")])).unwrap();
+        assert_eq!(config.provider, Provider::Gemini);
+        assert_eq!(
+            config.base_url,
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        );
+        assert_eq!(config.model, "gemini-flash-latest");
+        assert_eq!(config.api_key.as_deref(), Some("g-key"));
+        assert_eq!(config.build().name(), "gemini / gemini-flash-latest");
+        assert!(config.privacy_note().unwrap().contains("class facts"));
+    }
+
+    #[test]
+    fn anthropic_has_its_own_client() {
+        let config = LlmConfig::from_lookup(lookup(&[
+            ("LLM_PROVIDER", "anthropic"),
+            ("ANTHROPIC_API_KEY", "a-key"),
+            // LLM_API_KEY wins over the provider variable.
+            ("LLM_API_KEY", "main-key"),
+        ]))
+        .unwrap();
+        assert_eq!(config.base_url, "https://api.anthropic.com");
+        assert_eq!(config.api_key.as_deref(), Some("main-key"));
+        assert_eq!(config.build().name(), "anthropic / claude-haiku-5-5");
+    }
+
+    #[test]
+    fn a_cloud_api_with_no_key_is_an_error() {
+        let error = LlmConfig::from_lookup(lookup(&[("LLM_PROVIDER", "anthropic")])).unwrap_err();
+        assert!(error.0.contains("ANTHROPIC_API_KEY"), "{error}");
+        assert!(LlmConfig::from_lookup(lookup(&[("LLM_PROVIDER", "openai")])).is_err());
+        // A local OpenAI-compatible server needs no key, and the data stays here.
+        let local = LlmConfig::from_lookup(lookup(&[
+            ("LLM_PROVIDER", "openai"),
+            ("LLM_BASE_URL", "http://localhost:1234/v1"),
+        ]))
+        .unwrap();
+        assert_eq!(local.privacy_note(), None);
+        assert_eq!(LlmConfig::from_lookup(lookup(&[])).unwrap().privacy_note(), None);
+    }
+
+    #[test]
+    fn the_reasoning_effort_goes_to_openai_compatible_apis() {
+        let llm = OpenAiCompatible::new("http://x/v1", "m", None).with_options("gemini", Some("low".into()));
+        assert_eq!(llm.request_body(&[Message::user("q")])["reasoning_effort"], "low");
+        let plain = OpenAiCompatible::new("http://x/v1", "m", None);
+        assert!(
+            plain
+                .request_body(&[Message::user("q")])
+                .get("reasoning_effort")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_anthropic_body_has_the_system_text_apart_and_cached() {
+        let body = Anthropic::new("http://x/", "claude", None).request_body(&[
+            Message::system("facts"),
+            Message::user("q"),
+            Message::assistant("a"),
+            Message::user("q2"),
+        ]);
+        assert_eq!(body["model"], "claude");
+        assert_eq!(body["max_tokens"], 2048);
+        assert_eq!(body["system"][0]["text"], "facts");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][1]["role"], "assistant");
+    }
+
+    #[test]
+    fn we_read_the_anthropic_answer() {
+        let json = json!({
+            "content": [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": " Hola "}],
+            "usage": {"input_tokens": 10, "cache_read_input_tokens": 900, "output_tokens": 5}
+        });
+        let reply = Anthropic::parse_response(&json).unwrap();
+        assert_eq!(reply.text, "Hola");
+        assert_eq!(reply.usage.prompt_tokens, Some(910));
+        assert_eq!(reply.usage.output_tokens, Some(5));
+        assert_eq!(reply.usage.thinking_chars, 3);
+        let error = json!({"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}});
+        assert!(
+            Anthropic::parse_response(&error)
+                .unwrap_err()
+                .0
+                .contains("invalid x-api-key")
+        );
     }
 
     #[test]

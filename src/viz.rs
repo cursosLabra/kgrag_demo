@@ -82,7 +82,7 @@ impl Engine {
 }
 
 /// All the layouts, in the order for the web form.
-pub const LAYOUTS: [Layout; 4] = [Layout::Force, Layout::Layered, Layout::Circular, Layout::Radial];
+pub const LAYOUTS: [Layout; 4] = [Layout::Layered, Layout::Force, Layout::Circular, Layout::Radial];
 /// All the edge shapes, in the order for the web form.
 pub const EDGE_SHAPES: [EdgeShape; 5] = [
     EdgeShape::Straight,
@@ -121,7 +121,7 @@ impl Default for DiagramOptions {
     fn default() -> Self {
         DiagramOptions {
             engine: Engine::Cytoscape,
-            layout: Layout::Force,
+            layout: Layout::Layered,
             edges: None,
             left_to_right: false,
             spacing: None,
@@ -450,10 +450,20 @@ mod tests {
     }
 
     #[test]
+    fn the_default_layout_is_layered() {
+        assert_eq!(DiagramOptions::default().layout, Layout::Layered);
+        assert_eq!(LAYOUTS[0], Layout::Layered);
+    }
+
+    #[test]
     fn the_layout_goes_to_rudof() {
         let (turtle, ana) = family();
         let small = neighbourhood_turtle(&turtle, &ana, 2, false).unwrap();
-        let force = diagram_html(&small, &options(Engine::Cytoscape)).unwrap();
+        let force = DiagramOptions {
+            layout: Layout::Force,
+            ..options(Engine::Cytoscape)
+        };
+        let force = diagram_html(&small, &force).unwrap();
         let radial = DiagramOptions {
             layout: Layout::Radial,
             spacing: Some(80),

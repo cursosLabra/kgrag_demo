@@ -45,6 +45,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let llm = config.llm.build();
     println!("Data file: {}", config.data_file.display());
     println!("LLM: {}", llm.name());
+    if let Some(note) = config.llm.privacy_note() {
+        println!("{note}");
+    }
     println!("Wikidata: {}", if config.wikidata { "on" } else { "off" });
 
     let app = App::new(graph, llm, places, config.wikidata);

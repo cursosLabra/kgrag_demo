@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::Query;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
-use kgrag_demo::llm::{Llm, Message, Ollama, OpenAiCompatible};
+use kgrag_demo::llm::{Anthropic, Llm, Message, Ollama, OpenAiCompatible};
 use kgrag_demo::wikidata::{PlaceService, WikidataClient};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -113,4 +113,33 @@ async fn the_wikidata_client_gets_the_regions_with_sparql() {
     assert_eq!(h.places["Q5783"].label_es.as_deref(), Some("Andalucía"));
     // With no valid identifier, we do not call the server.
     assert!(client.hierarchy(&["bad".to_string()]).await.unwrap().links.is_empty());
+}
+
+#[tokio::test]
+async fn the_anthropic_client_calls_v1_messages() {
+    let router = Router::new().route(
+        "/v1/messages",
+        post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let text = format!(
+                "{} {} {} {}",
+                header("x-api-key"),
+                header("anthropic-version"),
+                body["system"][0]["text"].as_str().unwrap_or(""),
+                body["messages"][0]["content"].as_str().unwrap_or("")
+            );
+            Json(json!({"content": [{"type": "text", "text": text}], "usage": {"input_tokens": 3, "output_tokens": 4}}))
+        }),
+    );
+    let url = serve(router).await;
+    let llm = Anthropic::new(&url, "claude-x", Some("k9".into()));
+    let reply = llm.chat(&[Message::system("sys"), Message::user("hi")]).await.unwrap();
+    assert_eq!(reply.text, "k9 2023-06-01 sys hi");
+    assert_eq!(reply.usage.output_tokens, Some(4));
 }

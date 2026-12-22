@@ -86,7 +86,7 @@ These persons are not real.
 - The data stays on your computer, in `data/graph.ttl`.
 - Wikidata gets only place names and place identifiers. It never gets the names of persons.
 - With a local LLM (Ollama), no data goes to the Internet.
-- With a remote LLM API, the questions and the query results go to that API.
+- With a cloud LLM API (OpenAI, Gemini, Anthropic), the questions and the class facts go to that API.
 
 ## Birth places and Wikidata
 
@@ -169,35 +169,88 @@ Set these environment variables before `cargo run`.
 
 | Variable       | Default                    | Meaning                                  |
 |----------------|----------------------------|------------------------------------------|
-| `LLM_PROVIDER` | `ollama`                   | `ollama` or `openai`.                    |
-| `LLM_BASE_URL` | `http://localhost:11434`   | The address of the LLM server.           |
-| `LLM_MODEL`    | `llama3.2`                 | The model name.                          |
-| `LLM_API_KEY`  | (none)                     | The API key, if the server needs one.    |
+| `LLM_PROVIDER` | `ollama`                   | `ollama`, `openai`, `gemini` or `anthropic`. |
+| `LLM_BASE_URL` | (see the next table)       | The address of the LLM server.           |
+| `LLM_MODEL`    | (see the next table)       | The model name.                          |
+| `LLM_API_KEY`  | (none)                     | The API key. It wins over the provider variables below. |
 | `KG_PORT`      | `3000`                     | The port of the web server.              |
 | `KG_DATA_FILE` | `data/graph.ttl`           | The file for the graph.                  |
 | `WIKIDATA`     | `on`                       | Set `off` if there is no Internet.       |
 | `LLM_THINK`    | (model default)            | `off` stops the "thinking" of models like Qwen3. Ollama only. |
 | `LLM_KEEP_ALIVE` | `30m`                    | How long Ollama keeps the model in memory. Ollama only. |
 | `LLM_WARMUP`   | `on`                       | Load the model when the server starts. Ollama only. |
+| `LLM_REASONING_EFFORT` | (none)             | For reasoning models: `none`, `minimal`, `low`, `medium` or `high`. OpenAI and Gemini only. |
 
-The `openai` provider works with all servers that use the OpenAI chat API.
-For `openai`, the default address is `https://api.openai.com/v1`.
+The providers:
 
-Examples:
+| `LLM_PROVIDER` | Default address                                          | Default model         | Key variable |
+|----------------|----------------------------------------------------------|-----------------------|--------------|
+| `ollama`       | `http://localhost:11434`                                 | `llama3.2`            | (none)       |
+| `openai`       | `https://api.openai.com/v1`                              | `gpt-4o-mini`         | `OPENAI_API_KEY` |
+| `gemini`       | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-flash-latest` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| `anthropic`    | `https://api.anthropic.com`                              | `claude-haiku-5-5`    | `ANTHROPIC_API_KEY` |
+
+Notes:
+- `openai` works with all servers that use the OpenAI chat API, for example LM Studio, vLLM and Groq.
+- `gemini` uses the OpenAI-compatible endpoint of Google. Get a key in Google AI Studio.
+- `anthropic` uses the Messages API. It marks the system prompt for the prompt cache.
+  Thus the class facts are cheaper and faster from the second question.
+- Model names change often. Check the model list of the provider, and set `LLM_MODEL`.
+- A cloud provider needs a key. If the key is missing, the server stops with a clear message.
+- The time table shows the tokens for all providers. Only Ollama gives the load time.
+
+### Privacy with a cloud API
+
+With a cloud API, the questions and the class facts go to the provider.
+The class facts are the first names, the family links and the birth places.
+The server shows a note at the start when the LLM is a cloud API.
+Ask the class before you use a cloud API. Ollama keeps all the data on your computer.
+
+Do not write API keys in files of the repository.
+Keep them in your shell profile or in a password manager.
+
+### Examples in Bash
 
 ```sh
 # A bigger local model. It writes better SPARQL.
 LLM_MODEL=qwen2.5:7b cargo run
 
 # OpenAI
-LLM_PROVIDER=openai LLM_MODEL=gpt-4o-mini LLM_API_KEY=sk-... cargo run
+export OPENAI_API_KEY=sk-...
+LLM_PROVIDER=openai LLM_MODEL=gpt-4o-mini cargo run
 
-# LM Studio on this computer
+# Google Gemini
+export GEMINI_API_KEY=...
+LLM_PROVIDER=gemini LLM_MODEL=gemini-flash-latest cargo run
+
+# Anthropic Claude
+export ANTHROPIC_API_KEY=sk-ant-...
+LLM_PROVIDER=anthropic LLM_MODEL=claude-haiku-5-5 cargo run
+
+# LM Studio on this computer (no key)
 LLM_PROVIDER=openai LLM_BASE_URL=http://localhost:1234/v1 LLM_MODEL=local-model cargo run
 
 # Groq
 LLM_PROVIDER=openai LLM_BASE_URL=https://api.groq.com/openai/v1 LLM_MODEL=llama-3.3-70b-versatile LLM_API_KEY=... cargo run
 ```
+
+### Examples in Nushell
+
+```nu
+# Google Gemini
+$env.GEMINI_API_KEY = "..."
+with-env { LLM_PROVIDER: "gemini", LLM_MODEL: "gemini-flash-latest" } { cargo run }
+
+# Anthropic Claude
+$env.ANTHROPIC_API_KEY = "sk-ant-..."
+with-env { LLM_PROVIDER: "anthropic", LLM_MODEL: "claude-haiku-5-5" } { cargo run }
+
+# OpenAI
+$env.OPENAI_API_KEY = "sk-..."
+with-env { LLM_PROVIDER: "openai", LLM_MODEL: "gpt-4o-mini" } { cargo run }
+```
+
+To keep a key for all sessions, add the `$env.... = "..."` line to `$nu.env-path`.
 
 Small models can write wrong SPARQL.
 The demo has two protections:
@@ -206,6 +259,7 @@ The demo has two protections:
 2. If the query gives no rows, the LLM also gets all the class facts as text.
 
 To add a new type of LLM, implement the `Llm` trait in `src/llm.rs`.
+The `Anthropic` client is a short example.
 The trait has only two functions.
 
 ## Where the time goes
@@ -350,7 +404,7 @@ You can change these options:
 |-----------|-------------------------------------------------------------------------|
 | Depth     | The number of arcs from the student. Depth 3 shows the birth places of the grandparents. |
 | Drawing   | Cytoscape.js, D3 or JointJS draw in the browser. Graphviz makes a static SVG on the server. |
-| Layout    | Force, Layered, Circular or Radial.                                     |
+| Layout    | Layered (the default), Force, Circular or Radial.                       |
 | Lines     | Straight, curved, spline, polyline or orthogonal.                       |
 | Direction | Top to bottom, or left to right. For the Force and Layered layouts.     |
 | Spacing   | The space between the nodes, in pixels (10 to 200).                     |
@@ -359,8 +413,8 @@ You can change these options:
 
 The layouts:
 
-- **Force:** the nodes push each other. It needs no extra library.
-- **Layered:** the nodes are in rows. It shows the generations well.
+- **Layered (default):** the nodes are in rows. It shows the generations well.
+- **Force:** the nodes push each other. It needs no extra library. Use it if the browser has no Internet.
 - **Circular:** the nodes are on circles.
 - **Radial:** the nodes are on rings around the student.
 
@@ -500,7 +554,7 @@ cargo test
 | `src/graph.rs`        | The family Knowledge Graph in Oxigraph.                |
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
-| `src/llm.rs`          | The `Llm` trait, the Ollama client, the OpenAI client. |
+| `src/llm.rs`          | The `Llm` trait and the Ollama, OpenAI and Anthropic clients. |
 | `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
 | `src/checks.rs`       | The regions from Wikidata and the check of the claims. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |
