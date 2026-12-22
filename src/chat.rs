@@ -177,9 +177,13 @@ Use the same language as the question. After the answer, write CLAIMS and the cl
 /// How the chat finds the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
+    /// The code finds the answer in the graph and in Wikidata, with fixed queries.
+    /// The LLM only reads the question, if the code does not understand it.
+    /// See the module `graph_qa`.
+    #[default]
+    Graph,
     /// Two LLM calls: the LLM writes a SPARQL query, then the LLM writes the answer.
     /// It also uses Wikidata. It shows how a Knowledge Graph and an LLM work together.
-    #[default]
     Sparql,
     /// One LLM call: the LLM gets all the class facts as text. It is faster.
     /// It does not use SPARQL or Wikidata.
@@ -190,13 +194,14 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn all() -> [Mode; 3] {
-        [Mode::Sparql, Mode::Facts, Mode::Verified]
+    pub fn all() -> [Mode; 4] {
+        [Mode::Graph, Mode::Sparql, Mode::Facts, Mode::Verified]
     }
 
     /// A short key for web forms.
     pub fn key(self) -> &'static str {
         match self {
+            Mode::Graph => "graph",
             Mode::Sparql => "sparql",
             Mode::Facts => "facts",
             Mode::Verified => "verified",
@@ -206,13 +211,14 @@ impl Mode {
     /// The name for people.
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Sparql => "Knowledge graph: SPARQL + Wikidata (2 LLM calls)",
+            Mode::Graph => "Graph first: the code finds the answer in the graph and Wikidata (0 or 1 LLM calls)",
+            Mode::Sparql => "Knowledge graph: the LLM writes SPARQL + Wikidata (2 LLM calls)",
             Mode::Facts => "Fast: all facts as text (1 LLM call)",
             Mode::Verified => "Strict: facts as text, then check the facts with Wikidata (1 or 2 LLM calls)",
         }
     }
 
-    /// Find the mode with this key. An unknown key gives the SPARQL mode.
+    /// Find the mode with this key. An unknown key gives the graph-first mode.
     pub fn from_key(key: &str) -> Mode {
         Mode::all().into_iter().find(|m| m.key() == key).unwrap_or_default()
     }
@@ -268,10 +274,14 @@ pub struct Trace {
     pub corrected: bool,
     /// The first answer, before the correction.
     pub first_answer: Option<String>,
+    /// What the question asks, and who understood it: the code or the LLM (graph-first mode).
+    pub understood: Option<String>,
+    /// The question as JSON (graph-first mode). The LLM sees it for the next questions.
+    pub intent_json: Option<String>,
 }
 
 impl Trace {
-    fn time(&mut self, step: &str, started: Instant, detail: impl Into<String>) {
+    pub(crate) fn time(&mut self, step: &str, started: Instant, detail: impl Into<String>) {
         self.timings.push(Timing {
             step: step.to_string(),
             ms: started.elapsed().as_millis() as u64,
@@ -358,9 +368,9 @@ impl ChatEngine {
         }
     }
 
-    /// Answer a question with the SPARQL mode. `history` has the earlier turns of the conversation.
+    /// Answer a question with the default mode (graph first). `history` has the earlier turns.
     pub async fn ask(&self, history: &[Turn], question: &str) -> Result<Turn> {
-        self.ask_with(history, question, Mode::Sparql).await
+        self.ask_with(history, question, Mode::default()).await
     }
 
     /// Answer a question with the given mode.
@@ -380,6 +390,7 @@ impl ChatEngine {
                 }
             }
             Mode::Sparql => self.ask_with_sparql(history, question).await?,
+            Mode::Graph => self.ask_graph_first(history, question).await?,
         };
         if let Some(timing) = regions {
             turn.trace.timings.insert(0, timing);
@@ -540,11 +551,12 @@ impl ChatEngine {
     }
 
     /// The SPARQL mode. See the module documentation.
-    async fn ask_with_sparql(&self, history: &[Turn], question: &str) -> Result<Turn> {
+    pub(crate) async fn ask_with_sparql(&self, history: &[Turn], question: &str) -> Result<Turn> {
         let started = Instant::now();
         let recent = &history[history.len().saturating_sub(MAX_HISTORY)..];
         let mut trace = Trace {
             llm: self.llm.name(),
+            mode: Mode::Sparql,
             ..Trace::default()
         };
 
@@ -822,7 +834,7 @@ mod tests {
         }
         let llm = FakeLlm::new(&[GOOD_QUERY, "Answer"]);
         let engine = ChatEngine::new(graph, llm, Arc::new(FakeWikidata::default()));
-        let turn = engine.ask(&[], "Who?").await.unwrap();
+        let turn = engine.ask_with(&[], "Who?", Mode::Sparql).await.unwrap();
         assert_eq!(turn.trace.table.as_ref().unwrap().rows.len(), 2);
         assert_eq!(turn.trace.errors.len(), 1);
         assert!(turn.trace.wikidata.is_empty());
@@ -906,13 +918,13 @@ mod tests {
         for mode in Mode::all() {
             assert_eq!(Mode::from_key(mode.key()), mode);
         }
-        assert_eq!(Mode::from_key("x"), Mode::Sparql);
+        assert_eq!(Mode::from_key("x"), Mode::Graph);
     }
 
     #[tokio::test]
     async fn the_trace_has_the_time_of_each_step() {
         let llm = FakeLlm::new(&[GOOD_QUERY, "Answer"]);
-        let turn = engine(llm).ask(&[], "Who?").await.unwrap();
+        let turn = engine(llm).ask_with(&[], "Who?", Mode::Sparql).await.unwrap();
         let steps: Vec<&str> = turn.trace.timings.iter().map(|t| t.step.as_str()).collect();
         assert_eq!(
             steps,
@@ -938,8 +950,8 @@ mod tests {
         let llm = FakeLlm::new(&[GOOD_QUERY, "Answer 1", GOOD_QUERY, "Answer 2"]);
         let wikidata = Arc::new(FakeWikidata::default());
         let engine = ChatEngine::new(class_graph(), llm, wikidata.clone());
-        engine.ask(&[], "Who?").await.unwrap();
-        let turn = engine.ask(&[], "Who again?").await.unwrap();
+        engine.ask_with(&[], "Who?", Mode::Sparql).await.unwrap();
+        let turn = engine.ask_with(&[], "Who again?", Mode::Sparql).await.unwrap();
         assert_eq!(wikidata.place_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(turn.trace.wikidata.len(), 1);
         assert_eq!(
@@ -951,7 +963,10 @@ mod tests {
     #[tokio::test]
     async fn the_answer_uses_the_graph_and_wikidata() {
         let llm = FakeLlm::new(&[GOOD_QUERY, "Ana was born in Madrid."]);
-        let turn = engine(llm.clone()).ask(&[], "Who was born in Madrid?").await.unwrap();
+        let turn = engine(llm.clone())
+            .ask_with(&[], "Who was born in Madrid?", Mode::Sparql)
+            .await
+            .unwrap();
         assert_eq!(turn.answer, "Ana was born in Madrid.");
         let rows = &turn.trace.table.as_ref().unwrap().rows;
         assert!(rows.contains(&vec!["Ana".to_string(), "wd:Q2807".to_string()]));
@@ -986,7 +1001,7 @@ mod tests {
     #[tokio::test]
     async fn a_bad_query_gets_one_more_try() {
         let llm = FakeLlm::new(&["```sparql\nSELECT ?x WHERE { ?x kg:nope }\n```", GOOD_QUERY, "Answer"]);
-        let turn = engine(llm.clone()).ask(&[], "Who?").await.unwrap();
+        let turn = engine(llm.clone()).ask_with(&[], "Who?", Mode::Sparql).await.unwrap();
         assert_eq!(turn.trace.errors.len(), 1);
         assert!(turn.trace.table.is_some());
         let second_try = &llm.calls()[1];
@@ -997,7 +1012,7 @@ mod tests {
     async fn two_bad_queries_use_the_backup_facts() {
         let bad = "```sparql\nSELECT ?x WHERE { ?x kg:nope }\n```";
         let llm = FakeLlm::new(&[bad, bad, "Answer"]);
-        let turn = engine(llm.clone()).ask(&[], "Who?").await.unwrap();
+        let turn = engine(llm.clone()).ask_with(&[], "Who?", Mode::Sparql).await.unwrap();
         assert_eq!(turn.trace.errors.len(), 2);
         assert!(turn.trace.used_backup);
         let request = llm.calls()[2].last().unwrap().content.clone();
@@ -1010,7 +1025,7 @@ mod tests {
     async fn a_general_question_needs_no_query() {
         let llm = FakeLlm::new(&["NONE", "Paris."]);
         let turn = engine(llm.clone())
-            .ask(&[], "What is the capital of France?")
+            .ask_with(&[], "What is the capital of France?", Mode::Sparql)
             .await
             .unwrap();
         assert_eq!(turn.trace.sparql, None);
@@ -1030,7 +1045,7 @@ mod tests {
         };
         let llm = FakeLlm::new(&[GOOD_QUERY, "Her grandfather is Paco."]);
         engine(llm.clone())
-            .ask(&[earlier], "And her grandfather?")
+            .ask_with(&[earlier], "And her grandfather?", Mode::Sparql)
             .await
             .unwrap();
         let calls = llm.calls();
@@ -1043,7 +1058,7 @@ mod tests {
     #[tokio::test]
     async fn an_llm_error_is_an_error() {
         let llm = FakeLlm::new(&[]);
-        assert!(engine(llm).ask(&[], "Who?").await.is_err());
+        assert!(engine(llm).ask_with(&[], "Who?", Mode::Sparql).await.is_err());
     }
 
     /// Ana: born in Madrid. Paco: born in Seville. Luis: born in Lima.

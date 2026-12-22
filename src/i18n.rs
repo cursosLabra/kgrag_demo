@@ -337,7 +337,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("Who was born in Andalucía?", "¿Quién nació en Andalucía?"),
     (
-        "Knowledge graph: SPARQL + Wikidata (2 LLM calls)",
+        "Knowledge graph: the LLM writes SPARQL + Wikidata (2 LLM calls)",
         "Grafo de conocimiento: SPARQL + Wikidata (2 llamadas al LLM)",
     ),
     (
@@ -369,6 +369,92 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Graph gives all facts as text",
         "El grafo da todos los hechos como texto",
     ),
+    // The graph-first method
+    (
+        "Graph first: the code finds the answer in the graph and Wikidata (0 or 1 LLM calls)",
+        "Primero el grafo: el código busca la respuesta en el grafo y en Wikidata (0 o 1 llamadas al LLM)",
+    ),
+    ("Code reads the question", "El código lee la pregunta"),
+    ("LLM reads the question", "El LLM lee la pregunta"),
+    (
+        "Graph runs a fixed SPARQL query",
+        "El grafo ejecuta una consulta SPARQL fija",
+    ),
+    ("Wikidata finds the place", "Wikidata encuentra el lugar"),
+    (
+        "Wikidata tells which birth places are in the place",
+        "Wikidata dice qué lugares de nacimiento están en el lugar",
+    ),
+    (
+        "Graph gives the birth place and its regions",
+        "El grafo da el lugar de nacimiento y sus regiones",
+    ),
+    (
+        "Graph gives the relatives (with the family rules)",
+        "El grafo da los familiares (con las reglas familiares)",
+    ),
+    (
+        "Graph-first method: the code found the answer in the graph with a fixed SPARQL query. The LLM did not write facts.",
+        "Método «primero el grafo»: el código encontró la respuesta en el grafo con una consulta SPARQL fija. El LLM no escribió hechos.",
+    ),
+    ("1. What the question asks:", "1. Qué pregunta la pregunta:"),
+    ("Facts from Wikidata:", "Hechos de Wikidata:"),
+    ("2. The fixed SPARQL query:", "2. La consulta SPARQL fija:"),
+    (
+        "The question has no fixed query. The LLM wrote a query:",
+        "La pregunta no tiene una consulta fija. El LLM escribió una consulta:",
+    ),
+    (
+        "3. The class graph gave {n} rows:",
+        "3. El grafo de la clase dio {n} filas:",
+    ),
+    ("birth place unknown", "lugar de nacimiento desconocido"),
+    (
+        "I do not find the place {place} in the graph or in Wikidata.",
+        "No encuentro el lugar {place} en el grafo ni en Wikidata.",
+    ),
+    (
+        "Nobody in the graph was born in {place}.",
+        "Nadie del grafo nació en {place}.",
+    ),
+    ("People born in {place}: {n}.", "Personas nacidas en {place}: {n}."),
+    ("No student was born in {place}.", "Ningún estudiante nació en {place}."),
+    ("Students born in {place}: {n}.", "Estudiantes nacidos en {place}: {n}."),
+    (
+        "No student has {relation} born in {place}.",
+        "Ningún estudiante tiene {relation} nacidos en {place}.",
+    ),
+    (
+        "Students with {relation} born in {place}: {n}.",
+        "Estudiantes con {relation} nacidos en {place}: {n}.",
+    ),
+    ("{name} was born in {place}.", "{name} nació en {place}."),
+    (
+        "The graph does not have the birth place of {name}.",
+        "El grafo no tiene el lugar de nacimiento de {name}.",
+    ),
+    (
+        "The graph has no {relation} of {name}.",
+        "El grafo no tiene {relation} de {name}.",
+    ),
+    ("The {relation} of {name}: {n}.", "Los {relation} de {name}: {n}."),
+    (
+        "The graph has no relatives of {name}.",
+        "El grafo no tiene familiares de {name}.",
+    ),
+    (
+        "The family of {name} in the graph:",
+        "La familia de {name} en el grafo:",
+    ),
+    (
+        "There are {n} students in the class: {names}.",
+        "Hay {n} estudiantes en la clase: {names}.",
+    ),
+    (
+        "There is nobody called {name} in the graph.",
+        "No hay nadie llamado {name} en el grafo.",
+    ),
+    ("born in {place}", "nació en {place}"),
     ("LLM writes the answer", "El LLM escribe la respuesta"),
     (
         "LLM writes the answer and its claims",
@@ -757,9 +843,11 @@ mod tests {
             include_str!("checks.rs"),
             include_str!("chat.rs"),
             include_str!("viz.rs"),
+            include_str!("graph_qa.rs"),
         ];
-        let mut missing = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
         for file in files {
+            let file = &squeeze_calls(file);
             for marker in ["tr(lang, \"", "t(\"", "trf(lang, \"", "tf(\"", "tr_key(\""] {
                 for (start, _) in file.match_indices(marker) {
                     // `get("` also ends with `t("`. The marker must start a name.
@@ -773,12 +861,39 @@ mod tests {
                     if key.is_empty() || key.contains('\\') {
                         continue;
                     }
-                    if spanish(key).is_none() && !missing.contains(&key) {
-                        missing.push(key);
+                    if spanish(key).is_none() && !missing.iter().any(|m| m == key) {
+                        missing.push(key.to_string());
                     }
                 }
             }
         }
         assert!(missing.is_empty(), "No Spanish text for: {missing:#?}");
+    }
+
+    /// Write calls on one line: `tr(\n    lang,\n    "..."` becomes `tr(lang, "..."`.
+    /// Then the test also finds the texts of calls on many lines.
+    fn squeeze_calls(code: &str) -> String {
+        let mut out = String::new();
+        let mut chars = code.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\n' && matches!(out.trim_end_matches(' ').chars().last(), Some('(') | Some(',')) {
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+                let trimmed = out.trim_end_matches(' ').len();
+                out.truncate(trimmed);
+                if out.ends_with(',') {
+                    out.push(' ');
+                }
+                continue;
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    #[test]
+    fn the_test_reads_calls_on_many_lines() {
+        assert_eq!(squeeze_calls("tr(\n    lang,\n    \"Hi\""), "tr(lang, \"Hi\"");
     }
 }

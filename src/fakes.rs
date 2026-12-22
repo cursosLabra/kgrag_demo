@@ -158,6 +158,23 @@ impl PlaceService for FakeWikidata {
     }
 
     async fn sparql(&self, query: &str) -> Result<crate::graph::Table> {
+        // The query of the graph-first method: which places are in a region.
+        if let Some(rest) = query.split("(wdt:P131|wdt:P17|wdt:P30|wdt:P361)* wd:").nth(1) {
+            let region: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            let values = query.split("VALUES ?place {").nth(1).and_then(|v| v.split('}').next());
+            let all = fake_hierarchy();
+            let rows = values
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|v| v.strip_prefix("wd:"))
+                .filter(|q| *q == region || all.ancestors(q).contains(&region))
+                .map(|q| vec![format!("wd:{q}")])
+                .collect();
+            return Ok(crate::graph::Table {
+                columns: vec!["place".into()],
+                rows,
+            });
+        }
         if query.contains("wd:Q2807") {
             Ok(crate::graph::Table {
                 columns: vec!["name".into()],

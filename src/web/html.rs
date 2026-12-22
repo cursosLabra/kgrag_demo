@@ -791,6 +791,36 @@ fn trace(lang: Lang, turn: &Turn) -> String {
         ));
         return out + &llm;
     }
+    if t.mode == Mode::Graph {
+        out += &p(tr(
+            lang,
+            "Graph-first method: the code found the answer in the graph with a fixed SPARQL query. The LLM did not write facts.",
+        ));
+        if let Some(u) = &t.understood {
+            out += &format!("{}<pre>{}</pre>", p(tr(lang, "1. What the question asks:")), esc(u));
+        }
+        if !t.wikidata.is_empty() {
+            let facts: String = t.wikidata.iter().map(|f| format!("<li>{}</li>", esc(f))).collect();
+            out += &format!("{}<ul>{facts}</ul>", p(tr(lang, "Facts from Wikidata:")));
+        }
+        if let Some(q) = &t.sparql {
+            out += &format!("{}<pre>{}</pre>", p(tr(lang, "2. The fixed SPARQL query:")), esc(q));
+        }
+        if let Some(tab) = &t.table {
+            let n = tab.rows.len().to_string();
+            out += &p(&trf(lang, "3. The class graph gave {n} rows:", &[("n", &n)]));
+            out += &table(lang, tab);
+        }
+        return out + &llm;
+    }
+    // The graph-first method can use the SPARQL method for a question with no fixed query.
+    if let Some(u) = &t.understood {
+        out += &format!(
+            "{}<pre>{}</pre>",
+            p(tr(lang, "The question has no fixed query. The LLM wrote a query:")),
+            esc(u)
+        );
+    }
     if t.mode == Mode::Verified {
         out += &p(tr(
             lang,
@@ -1018,8 +1048,8 @@ document.getElementById('askBoth').onclick = function () {{
             error_l = t("Error:"),
             both_done = t("Both done in {s} s."),
             code = lang.code(),
-            a = panel("A", Mode::Sparql),
-            b = panel("B", Mode::Verified),
+            a = panel("A", Mode::Graph),
+            b = panel("B", Mode::Sparql),
         ),
     )
 }

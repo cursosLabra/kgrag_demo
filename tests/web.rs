@@ -247,7 +247,7 @@ async fn the_chat_shows_the_answer_and_the_steps() {
     let query = "```sparql\nSELECT ?name WHERE { ?s a kg:Student ; kg:name ?name }\n```";
     let (state, router) = app(&[query, "The student is Ana."]);
     state.graph.add_student("Ana").unwrap();
-    let (status, location) = post(&router, "/chat", "question=Who+is+in+the+class%3F").await;
+    let (status, location) = post(&router, "/chat", "question=Who+is+in+the+class%3F&mode=sparql").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(location, "/chat");
     let (_, html) = get(&router, "/chat").await;
@@ -345,7 +345,9 @@ async fn the_compare_page_has_two_panels() {
     let (status, html) = get(&router, "/compare").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains(r#"id="qA""#) && html.contains(r#"id="qB""#));
-    assert!(html.contains(r#"<option value="verified" selected>"#));
+    // A: the graph-first method. B: the LLM writes SPARQL. The page compares them.
+    assert!(html.contains(r#"<option value="graph" selected>"#));
+    assert!(html.contains(r#"<option value="sparql" selected>"#));
     assert!(html.contains(r#"href="/compare""#));
 }
 
@@ -773,7 +775,7 @@ async fn the_sparql_page_shows_the_queries_of_the_chat() {
     state.graph.add_student("Ana").unwrap();
     let (_, html) = get(&router, "/sparql").await;
     assert!(html.contains("The system has run no query yet."));
-    post(&router, "/chat", "question=Who+is+in+the+class%3F").await;
+    post(&router, "/chat", "question=Who+is+in+the+class%3F&mode=sparql").await;
 
     let (_, html) = get(&router, "/sparql").await;
     assert!(html.contains("Chat: the query of the LLM"), "{html}");
@@ -811,4 +813,35 @@ async fn the_diagram_marks_the_inferred_links_only_in_the_inferred_view() {
     assert!(!html.contains(r#""lineStyle":"dashed""#));
     let (_, page) = get(&router, &format!("/students/{ana}/graph")).await;
     assert!(page.contains("The inferred links are blue and dashed."));
+}
+
+#[tokio::test]
+async fn the_graph_first_method_finds_the_cities_in_a_region_with_no_llm() {
+    // The LLM has no replies: this question needs no LLM call.
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    state
+        .graph
+        .set_birth_place(&ana, &kgrag_demo::fakes::seville())
+        .unwrap();
+    let (status, html) = post_body(
+        &router,
+        "/compare/ask",
+        "question=Who+was+born+in+Andaluc%C3%ADa%3F&mode=graph",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("People born in Andalusia: 1."), "{html}");
+    assert!(html.contains("Ana (student): Seville"));
+    assert!(html.contains("by the code, with no LLM call"));
+    assert!(html.contains("kg:locatedIn"));
+    // The page also works in Spanish.
+    let (_, html) = post_body(
+        &router,
+        "/compare/ask?lang=es",
+        "question=%C2%BFQui%C3%A9n+naci%C3%B3+en+Andaluc%C3%ADa%3F&mode=graph",
+    )
+    .await;
+    assert!(html.contains("Personas nacidas en Andalucía: 1."), "{html}");
+    assert!(html.contains("La consulta SPARQL fija"));
 }

@@ -32,6 +32,10 @@ The chat uses three sources:
                  +------------------+     (and adds general knowledge)
 ```
 
+This is the SPARQL method. It shows well how an LLM and a Knowledge Graph work together.
+But a small LLM often writes a wrong query. Then the answer is wrong.
+The default method is now the **graph-first method** (see below).
+
 The chat page shows each step.
 Open "How I found this" below an answer.
 Open "Time" below an answer to see where the time goes.
@@ -198,6 +202,59 @@ cargo run --release
 ```
 
 In Nushell: `$env.WIKIDATA_CONTACT = "you@example.org"`. In Bash: `export WIKIDATA_CONTACT=you@example.org`.
+
+## The graph-first method: correct answers
+
+This is the default method. The idea: the Knowledge Graphs give the facts.
+The LLM only helps to understand the question.
+
+```
+  Question ---> Code reads the question ----(clear)----+
+                     |                                 |
+                  (not clear)                          |
+                     v                                 |
+                LLM reads the question                 |
+                (a small JSON object, no facts)        |
+                     |                                 |
+                     v                                 v
+                Fixed SPARQL queries on the class graph (family rules, kg:locatedIn)
+                and Wikidata, for places that are not in the graph
+                     |
+                     v
+  Answer   <--- Code writes the answer (English or Spanish)
+```
+
+1. The code reads the question. It finds the names of persons and places
+   of the graph, and words like "grandmother" or "abuela".
+   Accents and case do not matter: "Andalucía" = "andalucia" = "Andalusia".
+2. The code decides only if it knows all the words of the question.
+   Else the LLM reads the question and writes a JSON object, for example
+   `{"intent": "born_in", "place": "Andalucía", "relation": "grandmother"}`.
+   The LLM also gets the earlier questions. Thus "And her mother?" works.
+3. The code runs a fixed SPARQL query. The query was written and tested by hand.
+   For a place that is not in the graph, the code asks Wikidata which birth places are in it.
+4. The code writes the answer from the results. Thus the answer has only facts of the graph.
+
+The questions with a fixed query:
+
+| Question | Example |
+|----------|---------|
+| Who was born in a place (city, region, country, continent) | Who was born in Andalucía? / ¿Cuántos estudiantes nacieron en Europa? |
+| Which students have a relative born in a place | Which students have a grandmother born in Spain? |
+| Where a person was born, with the regions | Where was Ana born? |
+| The relatives of a person, of one type | ¿Quiénes son los primos de Ana? |
+| All the family of a person | Tell me the family of Luis. |
+| The students of the class | Who is in the class? |
+
+Other questions:
+
+- A question with no class data (for example "What is the capital of Peru?"): the LLM answers.
+- A question about the class with no fixed query: the chat uses the SPARQL method.
+  "How I found this" tells this.
+
+A clear question needs no LLM call. Then the answer takes some milliseconds.
+A question that the LLM must read needs one short LLM call.
+To add a new type of question, add an intent, a fixed query and a test in `src/graph_qa.rs`.
 
 ## The strict method: check the facts
 
@@ -762,6 +819,7 @@ cargo test
 | `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
 | `src/debug.rs`        | The debug tool for the LLM settings.                   |
 | `src/i18n.rs`         | The languages, the content negotiation and the Spanish texts. |
+| `src/graph_qa.rs`     | The graph-first method: read the question, fixed queries, the answer. |
 | `src/checks.rs`       | The regions from Wikidata and the check of the claims. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |
 | `src/web/mod.rs`      | The web routes.                                        |
