@@ -62,6 +62,9 @@ pub fn router(state: AppState) -> Router {
         .route("/people/{id}/birthplace/clear", post(clear_birth_place))
         .route("/chat", get(chat_page).post(ask))
         .route("/chat/reset", post(reset_chat))
+        .route("/compare", get(compare_page))
+        .route("/compare/ask", post(compare_ask))
+        .route("/places/suggest", get(suggest_places))
         .route("/graph", get(graph_page))
         .route("/graph.ttl", get(graph_file))
         .with_state(state)
@@ -324,6 +327,32 @@ async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect
         }
     }
     Redirect::to("/chat")
+}
+
+async fn compare_page(State(app): State<AppState>) -> Html<String> {
+    Html(html::compare(&app.engine.llm.name()))
+}
+
+/// Answer one question of the compare page. It has no history and it does not change the chat.
+async fn compare_ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> WebResult<Html<String>> {
+    let question = form.question.trim();
+    if question.is_empty() {
+        return Err(Error::new("Write a question first.").into());
+    }
+    let turn = app.engine.ask_with(&[], question, Mode::from_key(&form.mode)).await?;
+    Ok(Html(html::answer_block(&turn)))
+}
+
+/// Place names from Wikidata for the autocomplete, as JSON.
+async fn suggest_places(State(app): State<AppState>, Query(query): Query<SearchQuery>) -> Response {
+    let text = query.q.trim();
+    if text.chars().count() < 2 {
+        return axum::Json(Vec::<crate::wikidata::Candidate>::new()).into_response();
+    }
+    match app.places.search(text).await {
+        Ok(found) => axum::Json(found).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.0).into_response(),
+    }
 }
 
 async fn reset_chat(State(app): State<AppState>) -> Redirect {

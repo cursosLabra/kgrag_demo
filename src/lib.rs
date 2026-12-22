@@ -8,6 +8,7 @@
 //! - `web`: the web pages.
 
 pub mod chat;
+pub mod checks;
 pub mod config;
 pub mod error;
 pub mod fakes;

@@ -72,6 +72,7 @@ These persons are not real.
 | `/students/{id}` | Add relatives. Set birth places. Remove data.           |
 | `/students/{id}/graph` | See the family graph of a student. rudof draws it. |
 | `/chat`     | Ask questions in English or Spanish.                         |
+| `/compare`  | Ask two questions side by side. Compare the answers.         |
 | `/graph`    | Run SPARQL queries. See all the data as Turtle.              |
 
 ## Privacy rules
@@ -83,16 +84,17 @@ These persons are not real.
 - You can remove a person at any time.
 - If you remove a student, we also remove the family of the student.
 - The data stays on your computer, in `data/graph.ttl`.
-- Wikidata gets only the place names that you search.
+- Wikidata gets only place names and place identifiers. It never gets the names of persons.
 - With a local LLM (Ollama), no data goes to the Internet.
 - With a remote LLM API, the questions and the query results go to that API.
 
 ## Birth places and Wikidata
 
 On the student page, click "change" next to a birth place.
-Write the name of a city, a town or a country.
-The demo searches Wikidata and shows a list.
-Choose the correct place.
+Start to type the name of a city, a town or a country.
+After two letters, Wikidata suggests places (autocomplete).
+Click the correct place. The demo saves it at once.
+Without JavaScript, the "Search in Wikidata" button also works.
 
 The demo stores the Wikidata IRI of the place, for example `wd:Q2807` for Madrid.
 It also stores the English and Spanish names and the country.
@@ -103,6 +105,63 @@ For example: the population and a short description.
 
 If there is no Internet, you can keep the place as text only.
 Set `WIKIDATA=off` to stop all calls to Wikidata.
+
+### Regions of the birth places
+
+A city is in a province, a region, a country and a continent.
+Before the first question, the demo asks Wikidata for these larger places.
+It uses the Wikidata Query Service (properties P131, P17 and P30).
+It asks only one time for each birth place.
+It stores the links as `kg:locatedIn` in the graph.
+
+Thus a question like "Who was born in Andalucía?" works with all methods.
+For example: Seville → Province of Seville → Andalusia → Spain → Europe.
+
+You can use a Wikidata mirror with these settings:
+
+| Variable          | Default                                  |
+|-------------------|------------------------------------------|
+| `WIKIDATA_API`    | `https://www.wikidata.org/w/api.php`     |
+| `WIKIDATA_SPARQL` | `https://query.wikidata.org/sparql`      |
+
+## The strict method: check the facts
+
+An LLM can make mistakes.
+For example, it can say that a person from Peru was born in Andalusia.
+The strict method checks the answer before it shows it.
+
+On the chat page, set "Method" to **Strict**. These are the steps:
+
+1. The LLM gets all the class facts and the regions of each birth place.
+2. The LLM writes the answer. After the answer, it lists its claims:
+   - `BORN | Paco | Andalusia`
+   - `IN | Seville | Andalusia`
+3. The code checks each claim. It does not use the LLM for this.
+   It asks Wikidata now for the regions of the birth place.
+   If Wikidata does not answer, it uses the copy in the graph.
+4. Each claim gets a result: VERIFIED, WRONG or CANNOT CHECK.
+5. If a claim is WRONG, the LLM gets the results and writes the answer again.
+6. The code checks the new answer. If a fact is still wrong, the answer shows a warning.
+
+Open "How I found this" to see the claims, the evidence and the first answer.
+
+Limits:
+- The code checks only facts about birth places.
+- It cannot see a fact that the LLM does not put in the claims.
+- A small model sometimes writes the claims in a wrong format. Then the code cannot check them.
+
+## Compare two questions
+
+The `/compare` page has two panels, A and B.
+Each panel has a question and a method.
+Click "Ask both". The two questions start at the same time.
+
+Use it to:
+- Ask the same question in two ways, for example in English and in Spanish.
+- Ask the same question with two methods, for example Fast and Strict.
+
+The compare page does not change the chat conversation.
+Ollama answers the two questions in parallel only with `OLLAMA_NUM_PARALLEL=2`.
 
 ## Use another LLM
 
@@ -338,6 +397,7 @@ The prefix `kg:` is `http://example.org/kg#`.
 | `kg:hasSibling`  | Links a person to a brother or a sister.   |
 | `kg:bornIn`      | Links a person to a place.                 |
 | `kg:country`     | Links a place to its country.              |
+| `kg:locatedIn`   | Links a place to a larger place (Wikidata P131, P17, P30). |
 | `kg:description` | A short text about a place.                |
 | `rdfs:label`     | The name of a place, in English and Spanish. |
 
@@ -441,7 +501,8 @@ cargo test
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
 | `src/llm.rs`          | The `Llm` trait, the Ollama client, the OpenAI client. |
-| `src/chat.rs`         | The chat engine, the two prompts and the step times.   |
+| `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
+| `src/checks.rs`       | The regions from Wikidata and the check of the claims. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |
 | `src/web/mod.rs`      | The web routes.                                        |
 | `src/web/html.rs`     | The HTML pages.                                        |
@@ -455,5 +516,5 @@ cargo test
 - Add more relations, for example cousins.
 - Add other personal data, for example languages that a person speaks.
 - Let the LLM also write SPARQL queries for the Wikidata endpoint.
-- Show the family as a graph picture.
+- Check more types of facts, for example family relations.
 - Add a Spanish version of the web pages.

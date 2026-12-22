@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 oxigraph = { version = "0.5", default-features = false }
-axum = { version = "0.8", features = ["form"] }
+axum = { version = "0.8", features = ["form", "json"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "query"] }
 serde = { version = "1", features = ["derive"] }

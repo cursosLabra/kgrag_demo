@@ -17,10 +17,11 @@
 //! | `kg:country`    | Links a place to its country.            |
 //! | `kg:description`| A short text about a place.              |
 //! | `rdfs:label`    | The name of a place, in `en` and `es`.   |
+//! | `kg:locatedIn`  | Links a place to a larger place (from Wikidata). |
 
 use crate::error::{Error, Result};
 use crate::relation::{Gender, Kind, Relation, Side};
-use crate::wikidata::Place;
+use crate::wikidata::{Hierarchy, Place, ancestors_in_order, qid_from_iri};
 use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use oxigraph::model::vocab::{rdf, rdfs};
 use oxigraph::model::{GraphNameRef, Literal, NamedNode, Quad, Term};
@@ -569,6 +570,87 @@ impl FamilyGraph {
         }
     }
 
+    // ----- Regions -----
+
+    /// Store the hierarchy of places from Wikidata as `kg:locatedIn` links.
+    /// We add the names of the larger places. We do not change places that have names.
+    pub fn add_hierarchy(&self, hierarchy: &Hierarchy) -> Result<()> {
+        let label = rdfs::LABEL.into_owned();
+        for place in hierarchy.places.values() {
+            let node = NamedNode::new(&place.iri).map_err(|e| Error::new(e.to_string()))?;
+            self.add(&node, &rdf::TYPE.into_owned(), kg("Place"))?;
+            if self.objects(&node, &label).is_empty() {
+                self.add(&node, &label, lang_literal(&place.label, "en")?)?;
+                if let Some(es) = &place.label_es {
+                    self.add(&node, &label, lang_literal(es, "es")?)?;
+                }
+            }
+        }
+        for (child, parent) in &hierarchy.links {
+            let child = NamedNode::new_unchecked(format!("{}{child}", crate::wikidata::WD_ENTITY));
+            let parent = NamedNode::new_unchecked(format!("{}{parent}", crate::wikidata::WD_ENTITY));
+            self.add(&child, &kg("locatedIn"), parent)?;
+        }
+        self.save()
+    }
+
+    /// All the places that contain a place, the smallest first. They come from `kg:locatedIn`.
+    pub fn place_ancestors(&self, place_iri: &str) -> Vec<Place> {
+        ancestors_in_order(place_iri, |iri| {
+            self.linked_persons(&NamedNode::new_unchecked(iri), &kg("locatedIn"))
+                .into_iter()
+                .map(|n| n.as_str().to_string())
+                .collect()
+        })
+        .into_iter()
+        .map(|iri| self.read_place(&NamedNode::new_unchecked(iri), false))
+        .collect()
+    }
+
+    /// The Wikidata identifiers of the birth places that have no `kg:locatedIn` link yet.
+    pub fn birth_places_without_hierarchy(&self) -> Vec<String> {
+        let mut qids: Vec<String> = Vec::new();
+        for quad in self
+            .store
+            .quads_for_pattern(
+                None,
+                Some((&kg("bornIn")).into()),
+                None,
+                Some(GraphNameRef::DefaultGraph),
+            )
+            .filter_map(|q| q.ok())
+        {
+            let Term::NamedNode(place) = quad.object else { continue };
+            if self.objects(&place, &kg("locatedIn")).is_empty()
+                && let Some(qid) = qid_from_iri(place.as_str())
+                && !qids.iter().any(|q| q == qid)
+            {
+                qids.push(qid.to_string());
+            }
+        }
+        qids
+    }
+
+    /// All the persons with this first name. We ignore case and accents.
+    pub fn persons_named(&self, name: &str) -> Vec<Person> {
+        let wanted = normalize(name);
+        self.subjects(&rdf::TYPE.into_owned(), &kg("Person").into())
+            .iter()
+            .filter_map(|n| self.read_person(n))
+            .filter(|p| p.name.as_deref().is_some_and(|n| normalize(n) == wanted))
+            .collect()
+    }
+
+    /// All the places with this name, in English or in Spanish. We ignore case and accents.
+    pub fn places_named(&self, name: &str) -> Vec<Place> {
+        let wanted = normalize(name);
+        self.subjects(&rdf::TYPE.into_owned(), &kg("Place").into())
+            .iter()
+            .map(|n| self.read_place(n, true))
+            .filter(|p| p.names().iter().any(|n| normalize(n) == wanted))
+            .collect()
+    }
+
     // ----- Queries -----
 
     /// Run a SPARQL query (SELECT, ASK or CONSTRUCT). The query cannot change the graph.
@@ -629,6 +711,41 @@ impl FamilyGraph {
                 );
             }
         }
+        // The regions of the birth places. They help with questions like "Who was born in Andalusia?".
+        let mut places: Vec<Place> = Vec::new();
+        for quad in self
+            .store
+            .quads_for_pattern(
+                None,
+                Some((&kg("bornIn")).into()),
+                None,
+                Some(GraphNameRef::DefaultGraph),
+            )
+            .filter_map(|q| q.ok())
+        {
+            if let Term::NamedNode(node) = quad.object
+                && !places.iter().any(|p| p.iri == node.as_str())
+            {
+                places.push(self.read_place(&node, false));
+            }
+        }
+        places.sort_by(|a, b| a.label.cmp(&b.label));
+        let mut lines = String::new();
+        for place in places {
+            let ancestors = self.place_ancestors(&place.iri);
+            if !ancestors.is_empty() {
+                let names: Vec<String> = ancestors.iter().map(both_names).collect();
+                lines += &format!(
+                    "- {} [{}] is in: {}\n",
+                    both_names(&place),
+                    shorten(&place.iri),
+                    names.join(", ")
+                );
+            }
+        }
+        if !lines.is_empty() {
+            out += &format!("\nPLACES (from Wikidata)\n{lines}");
+        }
         Ok(out)
     }
 
@@ -650,6 +767,34 @@ fn person_line(person: &Person) -> String {
         None => "birth place unknown".to_string(),
     };
     format!("{} [person:{}]: {}", person.display_name(), person.id, place)
+}
+
+/// A place name in English, with the Spanish name if it is different.
+fn both_names(place: &Place) -> String {
+    match &place.label_es {
+        Some(es) if *es != place.label => format!("{} ({es})", place.label),
+        _ => place.label.clone(),
+    }
+}
+
+/// Make a text easy to compare: lower case, no accents, no punctuation, single spaces.
+pub fn normalize(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.to_lowercase().chars() {
+        let c = match c {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        };
+        out.push(c);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn lang_literal(text: &str, lang: &str) -> Result<Literal> {
@@ -977,6 +1122,44 @@ mod tests {
         let turtle = std::fs::read_to_string(&file).unwrap();
         assert!(turtle.contains("@prefix kg:"), "{turtle}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn we_store_the_regions_of_a_place() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.set_birth_place(&ana, &madrid()).unwrap();
+        assert_eq!(g.birth_places_without_hierarchy(), ["Q2807"]);
+        g.add_hierarchy(&crate::fakes::fake_hierarchy()).unwrap();
+        assert!(g.birth_places_without_hierarchy().is_empty());
+        let names: Vec<String> = g
+            .place_ancestors(&format!("{WD_ENTITY}Q2807"))
+            .iter()
+            .map(|p| p.label.clone())
+            .collect();
+        assert_eq!(names, ["Community of Madrid", "Spain", "Europe"]);
+        // The old names of Spain stay.
+        assert_eq!(g.places_named("españa")[0].label, "Spain");
+        let t = g
+            .query("SELECT ?n WHERE { ?s kg:bornIn/kg:locatedIn* ?r . ?r rdfs:label 'Europe'@en ; rdfs:label ?x . ?s kg:name ?n } LIMIT 1")
+            .unwrap();
+        assert_eq!(t.rows, vec![vec!["Ana".to_string()]]);
+        let text = g.facts_text().unwrap();
+        assert!(
+            text.contains(
+                "- Madrid [wd:Q2807] is in: Community of Madrid (Comunidad de Madrid), Spain (España), Europe (Europa)"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn names_are_compared_with_no_case_and_no_accents() {
+        assert_eq!(normalize("  Andalucía, "), "andalucia");
+        let g = graph();
+        g.add_student("José").unwrap();
+        assert_eq!(g.persons_named("jose").len(), 1);
+        assert!(g.persons_named("Ana").is_empty());
     }
 
     #[test]

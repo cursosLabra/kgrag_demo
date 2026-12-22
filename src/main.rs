@@ -30,7 +30,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let places: Arc<dyn PlaceService> = if config.wikidata {
-        Arc::new(WikidataClient::new())
+        // `WIKIDATA_API` and `WIKIDATA_SPARQL` can point to a mirror or to a test server.
+        let mut client = match std::env::var("WIKIDATA_API") {
+            Ok(api) => WikidataClient::with_api(&api),
+            Err(_) => WikidataClient::new(),
+        };
+        if let Ok(endpoint) = std::env::var("WIKIDATA_SPARQL") {
+            client = client.with_sparql(&endpoint);
+        }
+        Arc::new(client)
     } else {
         Arc::new(NoPlaces)
     };

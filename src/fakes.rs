@@ -3,7 +3,7 @@
 
 use crate::error::{Error, Result};
 use crate::llm::{Llm, Message, Reply};
-use crate::wikidata::{Candidate, Place, PlaceService, WD_ENTITY};
+use crate::wikidata::{Candidate, Hierarchy, Place, PlaceService, WD_ENTITY};
 use async_trait::async_trait;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -68,11 +68,68 @@ pub fn madrid() -> Place {
     }
 }
 
-/// A fake Wikidata that knows only Madrid and Spain.
+/// A place with only a name.
+fn named(qid: &str, en: &str, es: &str) -> Place {
+    Place {
+        iri: format!("{WD_ENTITY}{qid}"),
+        label: en.into(),
+        label_es: Some(es.into()),
+        ..Default::default()
+    }
+}
+
+/// Seville, as Wikidata gives it.
+pub fn seville() -> Place {
+    Place {
+        country: Some(Box::new(spain())),
+        ..named("Q8717", "Seville", "Sevilla")
+    }
+}
+
+/// Lima, as Wikidata gives it.
+pub fn lima() -> Place {
+    Place {
+        country: Some(Box::new(named("Q419", "Peru", "Perú"))),
+        ..named("Q2868", "Lima", "Lima")
+    }
+}
+
+/// The hierarchy that the fake Wikidata knows:
+/// - Madrid -> Community of Madrid -> Spain -> Europe
+/// - Seville -> Andalusia -> Spain -> Europe
+/// - Lima -> Peru -> South America
+pub fn fake_hierarchy() -> Hierarchy {
+    let mut h = Hierarchy::default();
+    for (qid, en, es) in [
+        ("Q5756", "Community of Madrid", "Comunidad de Madrid"),
+        ("Q5783", "Andalusia", "Andalucía"),
+        ("Q29", "Spain", "España"),
+        ("Q46", "Europe", "Europa"),
+        ("Q419", "Peru", "Perú"),
+        ("Q18", "South America", "América del Sur"),
+    ] {
+        h.places.insert(qid.into(), named(qid, en, es));
+    }
+    for (child, parent) in [
+        ("Q2807", "Q5756"),
+        ("Q5756", "Q29"),
+        ("Q8717", "Q5783"),
+        ("Q5783", "Q29"),
+        ("Q29", "Q46"),
+        ("Q2868", "Q419"),
+        ("Q419", "Q18"),
+    ] {
+        h.link(child, parent);
+    }
+    h
+}
+
+/// A fake Wikidata that knows Madrid, Seville, Lima and their regions.
 /// It counts the calls to `place`.
 #[derive(Default)]
 pub struct FakeWikidata {
     pub place_calls: AtomicUsize,
+    pub hierarchy_calls: AtomicUsize,
 }
 
 #[async_trait]
@@ -93,8 +150,27 @@ impl PlaceService for FakeWikidata {
         self.place_calls.fetch_add(1, Ordering::SeqCst);
         match qid {
             "Q2807" => Ok(madrid()),
+            "Q8717" => Ok(seville()),
+            "Q2868" => Ok(lima()),
             "Q29" => Ok(spain()),
             _ => Err(Error::new(format!("The fake Wikidata does not know {qid}."))),
         }
+    }
+
+    async fn hierarchy(&self, qids: &[String]) -> Result<Hierarchy> {
+        self.hierarchy_calls.fetch_add(1, Ordering::SeqCst);
+        let all = fake_hierarchy();
+        let mut h = Hierarchy::default();
+        for qid in qids {
+            let mut todo = vec![qid.clone()];
+            while let Some(node) = todo.pop() {
+                for (c, p) in all.links.iter().filter(|(c, _)| *c == node) {
+                    h.link(c, p);
+                    h.places.insert(p.clone(), all.places[p].clone());
+                    todo.push(p.clone());
+                }
+            }
+        }
+        Ok(h)
     }
 }

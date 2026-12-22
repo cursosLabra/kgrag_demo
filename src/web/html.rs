@@ -2,6 +2,7 @@
 //! Every text from a user goes through `esc` first.
 
 use crate::chat::{Mode, Turn};
+use crate::checks::Verdict;
 use crate::graph::{Person, Relative, Stats, Table};
 use crate::llm::seconds;
 use crate::relation::Relation;
@@ -60,6 +61,19 @@ td.barcell { width:30%; min-width:60px; }
 .bar { height:10px; background:var(--accent); border-radius:3px; min-width:2px; }
 td input { width:7.5em; }
 .examples button { margin:2px; }
+.compare { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+@media (max-width: 760px) { .compare { grid-template-columns:1fr; } }
+.compare .card { margin:0; min-width:0; }
+.compare .a { max-width:100%; }
+select { max-width:100%; }
+.verdict { font-weight:700; white-space:nowrap; }
+.v-ok { color:#1b7f3b; } .v-wrong { color:var(--warn); } .v-unknown { color:var(--muted); }
+@media (prefers-color-scheme: dark) { .v-ok { color:#7ad197; } }
+.suggest { list-style:none; padding:0; margin:6px 0; border:1px solid var(--line); border-radius:8px; max-width:560px; }
+.suggest:empty { display:none; }
+.suggest li button { display:block; width:100%; text-align:left; background:transparent; color:var(--text); border:none; border-bottom:1px solid var(--line); border-radius:0; padding:8px 10px; }
+.suggest li:last-child button { border-bottom:none; }
+.suggest li button:hover, .suggest li button:focus { background:var(--soft); }
 "#;
 
 /// The common frame of all pages.
@@ -68,7 +82,7 @@ pub fn page(title: &str, body: &str) -> String {
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title><style>{STYLE}</style></head>
-<body><nav><b>Family Knowledge Graph</b><a href="/">Home</a><a href="/students">Students</a><a href="/chat">Chat</a><a href="/graph">Graph</a></nav>
+<body><nav><b>Family Knowledge Graph</b><a href="/">Home</a><a href="/students">Students</a><a href="/chat">Chat</a><a href="/compare">Compare</a><a href="/graph">Graph</a></nav>
 <main>{body}</main></body></html>"#,
         title = esc(title)
     )
@@ -341,9 +355,40 @@ pub fn birth_place(person: &Person, back: &str, query: &str, found: Option<Resul
 <h1>Birth place of {name}</h1>
 <div class="card"><form class="row" method="get" action="/people/{id}/birthplace">
 <input type="hidden" name="back" value="{back}">
-<input name="q" value="{q}" placeholder="City, town or country" autofocus> <button>Search in Wikidata</button></form>
-<p class="muted">We link the place to Wikidata. Then the chat can use more facts about it.</p>
+<input name="q" id="placeInput" value="{q}" placeholder="City, town or country" autocomplete="off" autofocus> <button>Search in Wikidata</button></form>
+<ul class="suggest" id="suggest" aria-live="polite"></ul>
+<form method="post" action="/people/{id}/birthplace" id="pick"><input type="hidden" name="back" value="{back}"><input type="hidden" name="qid" id="pickQid"></form>
+<p class="muted">Start to type: Wikidata suggests places. We link the place to Wikidata. Then the chat can use more facts about it.</p>
 {results}</div>
+<script>
+(function () {{
+  var input = document.getElementById('placeInput'), list = document.getElementById('suggest'), timer = null, last = '';
+  function show(items) {{
+    list.innerHTML = '';
+    items.forEach(function (c) {{
+      var li = document.createElement('li'), b = document.createElement('button'), d = document.createElement('span');
+      b.type = 'button';
+      b.textContent = c.label + ' ';
+      d.className = 'muted'; d.textContent = (c.description || '') + ' · ' + c.qid;
+      b.appendChild(d);
+      b.onclick = function () {{ document.getElementById('pickQid').value = c.qid; document.getElementById('pick').submit(); }};
+      li.appendChild(b); list.appendChild(li);
+    }});
+  }}
+  input.addEventListener('input', function () {{
+    clearTimeout(timer);
+    var text = input.value.trim();
+    if (text.length < 2) {{ show([]); return; }}
+    timer = setTimeout(function () {{
+      last = text;
+      fetch('/places/suggest?q=' + encodeURIComponent(text))
+        .then(function (r) {{ return r.ok ? r.json() : []; }})
+        .then(function (items) {{ if (text === last) {{ show(items); }} }})
+        .catch(function () {{ show([]); }});
+    }}, 300);
+  }});
+}})();
+</script>
 <div class="card">{keep_text}{clear}</div>"#,
             name = esc(&person.display_name()),
             q = esc(query),
@@ -484,6 +529,12 @@ fn trace(turn: &Turn) -> String {
         out += &format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
         return out;
     }
+    if t.mode == Mode::Verified {
+        out += "<p>Strict method: the LLM got all the class facts as text. It listed the facts of its answer. The code checked each fact with Wikidata.</p>";
+        out += &checks(turn);
+        out += &format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
+        return out;
+    }
     match &t.sparql {
         Some(q) => out += &format!("<p>1. The LLM wrote this SPARQL query:</p><pre>{}</pre>", esc(q)),
         None => out += "<p>1. The LLM decided that the question needs no class data.</p>",
@@ -503,6 +554,161 @@ fn trace(turn: &Turn) -> String {
     }
     out += &format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
     out
+}
+
+/// The table of the checks (verified mode).
+fn checks(turn: &Turn) -> String {
+    let t = &turn.trace;
+    let mut out = String::new();
+    if t.checks.is_empty() {
+        out += r#"<p class="muted">The answer had no facts about birth places to check.</p>"#;
+    } else {
+        let rows: String = t
+            .checks
+            .iter()
+            .map(|c| {
+                let class = match c.verdict {
+                    Verdict::Verified => "v-ok",
+                    Verdict::Wrong => "v-wrong",
+                    Verdict::Unknown => "v-unknown",
+                };
+                format!(
+                    r#"<tr><td class="verdict {class}">{}</td><td>{}</td><td class="muted">{}</td></tr>"#,
+                    c.verdict.label(),
+                    esc(&c.claim.text()),
+                    esc(&c.evidence)
+                )
+            })
+            .collect();
+        out += &format!(
+            r#"<div class="scroll"><table><tr><th>Check</th><th>Claim</th><th>Evidence</th></tr>{rows}</table></div>"#
+        );
+    }
+    if let Some(first) = &t.first_answer {
+        out += &format!(
+            r#"<p>Some facts were wrong. The LLM wrote the answer again. This was the first answer:</p><div class="a muted">{}</div>"#,
+            esc(first)
+        );
+    }
+    out
+}
+
+/// One answer for the compare page: the answer, the time and the steps.
+pub fn answer_block(turn: &Turn) -> String {
+    let badge = if turn.trace.mode == Mode::Verified {
+        let wrong = turn.trace.checks.iter().filter(|c| c.verdict == Verdict::Wrong).count();
+        let ok = turn
+            .trace
+            .checks
+            .iter()
+            .filter(|c| c.verdict == Verdict::Verified)
+            .count();
+        format!(r#"<p class="muted">Checks: {ok} verified, {wrong} wrong.</p>"#)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<div class="a">{}</div><p class="muted">Time: {}</p>{badge}{}{}"#,
+        esc(&turn.answer),
+        seconds(turn.trace.total_ms),
+        times(turn),
+        trace(turn)
+    )
+}
+
+const COMPARE_EXAMPLES: [(&str, &str); 3] = [
+    ("Who was born in Andalucía?", "¿Quién nació en Andalucía?"),
+    (
+        "Who was born in Spain?",
+        "List the people whose birth place is in Spain.",
+    ),
+    (
+        "Which students have grandparents born in another country?",
+        "¿Qué estudiantes tienen abuelos nacidos en otro país?",
+    ),
+];
+
+/// The compare page: two questions side by side.
+pub fn compare(llm_name: &str) -> String {
+    let modes = |selected: Mode| {
+        Mode::all()
+            .iter()
+            .map(|m| {
+                let sel = if *m == selected { " selected" } else { "" };
+                format!(r#"<option value="{}"{sel}>{}</option>"#, m.key(), esc(m.label()))
+            })
+            .collect::<String>()
+    };
+    let panel = |side: &str, mode: Mode| {
+        format!(
+            r#"<div class="card"><h2>{side}</h2>
+<textarea id="q{side}" rows="3" placeholder="Write the question in one way"></textarea>
+<p><label>Method <select id="m{side}">{modes}</select></label></p>
+<div id="out{side}" class="muted">No answer yet.</div></div>"#,
+            modes = modes(mode)
+        )
+    };
+    let examples: String = COMPARE_EXAMPLES
+        .iter()
+        .map(|(a, b)| {
+            format!(
+                r#"<button type="button" class="plain" data-a="{a}" data-b="{b}" onclick="pair(this)">{a} / {b}</button>"#,
+                a = esc(a),
+                b = esc(b)
+            )
+        })
+        .collect();
+    page(
+        "Compare",
+        &format!(
+            r#"<h1>Compare two questions</h1>
+<p class="muted">Ask the same question in two ways, or with two methods. LLM: {llm}.</p>
+<p class="muted">The two questions start at the same time. Ollama answers them in parallel only with <code>OLLAMA_NUM_PARALLEL=2</code>.</p>
+<div class="card"><div class="row"><button id="askBoth">Ask both</button>
+<button type="button" class="plain" id="copy">Copy A to B</button>
+<button type="button" class="plain" id="sameQ">Same question, other method</button>
+<span id="wait" class="muted"></span></div>
+<div class="examples muted">Examples: {examples}</div></div>
+<div class="compare">{a}{b}</div>
+<script>
+function pair(b) {{ document.getElementById('qA').value = b.dataset.a; document.getElementById('qB').value = b.dataset.b; }}
+document.getElementById('copy').onclick = function () {{ document.getElementById('qB').value = document.getElementById('qA').value; }};
+document.getElementById('sameQ').onclick = function () {{
+  document.getElementById('qB').value = document.getElementById('qA').value;
+  var a = document.getElementById('mA'), b = document.getElementById('mB');
+  if (b.value === a.value) {{ b.selectedIndex = (a.selectedIndex + 1) % b.options.length; }}
+}};
+function askOne(side) {{
+  var q = document.getElementById('q' + side).value.trim(), out = document.getElementById('out' + side);
+  if (!q) {{ out.textContent = 'No question.'; return Promise.resolve(); }}
+  var start = Date.now();
+  out.textContent = 'Working...';
+  var timer = setInterval(function () {{ out.textContent = 'Working... ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }}, 100);
+  var body = new URLSearchParams({{ question: q, mode: document.getElementById('m' + side).value }});
+  return fetch('/compare/ask', {{ method: 'POST', body: body }})
+    .then(function (r) {{ return r.text().then(function (t) {{ return {{ ok: r.ok, text: t }}; }}); }})
+    .then(function (r) {{
+      clearInterval(timer);
+      out.classList.remove('muted');
+      out.innerHTML = r.ok ? r.text : '<p class="error"></p>';
+      if (!r.ok) {{ out.querySelector('.error').textContent = r.text; }}
+    }})
+    .catch(function (e) {{ clearInterval(timer); out.textContent = 'Error: ' + e; }});
+}}
+document.getElementById('askBoth').onclick = function () {{
+  var btn = this, wait = document.getElementById('wait'), start = Date.now();
+  btn.disabled = true; wait.textContent = '';
+  Promise.all([askOne('A'), askOne('B')]).then(function () {{
+    btn.disabled = false;
+    wait.textContent = 'Both done in ' + ((Date.now() - start) / 1000).toFixed(1) + ' s.';
+  }});
+}};
+</script>"#,
+            llm = esc(llm_name),
+            a = panel("A", Mode::Sparql),
+            b = panel("B", Mode::Verified),
+        ),
+    )
 }
 
 pub const DEFAULT_QUERY: &str = "SELECT ?student ?name ?placeName WHERE {

@@ -7,6 +7,7 @@
 use crate::error::{Error, Result};
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// The start of all Wikidata entity IRIs.
 pub const WD_ENTITY: &str = "http://www.wikidata.org/entity/";
@@ -14,6 +15,7 @@ pub const WD_ENTITY: &str = "http://www.wikidata.org/entity/";
 pub const LOCAL_PLACE: &str = "http://example.org/kg/place/";
 
 const API: &str = "https://www.wikidata.org/w/api.php";
+const SPARQL_ENDPOINT: &str = "https://query.wikidata.org/sparql";
 const USER_AGENT: &str = "kgrag-demo/0.1 (teaching demo; Rust)";
 
 /// A place, for example a city or a country.
@@ -59,6 +61,15 @@ impl Place {
         qid_from_iri(&self.iri)
     }
 
+    /// The English name and, if we know it, the Spanish name.
+    pub fn names(&self) -> Vec<&str> {
+        let mut names = vec![self.label.as_str()];
+        if let Some(es) = &self.label_es {
+            names.push(es);
+        }
+        names
+    }
+
     /// A name for people to read, for example "Madrid (Spain)".
     pub fn display_name(&self) -> String {
         match &self.country {
@@ -71,7 +82,7 @@ impl Place {
 }
 
 /// One result of a place search.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Candidate {
     pub qid: String,
     pub label: String,
@@ -86,6 +97,114 @@ pub trait PlaceService: Send + Sync {
     async fn search(&self, text: &str) -> Result<Vec<Candidate>>;
     /// Get all the data about one place, with its country.
     async fn place(&self, qid: &str) -> Result<Place>;
+    /// Get the larger places that contain these places: province, region, country, continent.
+    async fn hierarchy(&self, qids: &[String]) -> Result<Hierarchy>;
+}
+
+/// The places that contain other places, as Wikidata tells.
+/// We use the properties P131 (located in), P17 (country) and P30 (continent).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Hierarchy {
+    /// The names of the places, by Wikidata identifier.
+    pub places: HashMap<String, Place>,
+    /// The direct links: (smaller place, larger place), as Wikidata identifiers.
+    pub links: Vec<(String, String)>,
+}
+
+impl Hierarchy {
+    /// Add a direct link. We keep each link only one time.
+    pub fn link(&mut self, child: &str, parent: &str) {
+        let link = (child.to_string(), parent.to_string());
+        if child != parent && !self.links.contains(&link) {
+            self.links.push(link);
+        }
+    }
+
+    /// All the places that contain `qid`, the smallest first.
+    pub fn ancestors(&self, qid: &str) -> Vec<String> {
+        ancestors_in_order(qid, |q| {
+            self.links
+                .iter()
+                .filter(|(c, _)| c == q)
+                .map(|(_, p)| p.clone())
+                .collect()
+        })
+    }
+}
+
+/// Find all the ancestors of a node. The smallest places come first:
+/// a place comes before all the places that contain it (a topological order).
+pub fn ancestors_in_order(start: &str, parents: impl Fn(&str) -> Vec<String>) -> Vec<String> {
+    // 1. Find all the nodes above the start node.
+    let mut found: Vec<String> = Vec::new();
+    let mut todo = vec![start.to_string()];
+    let mut edges: Vec<(String, String)> = Vec::new();
+    while let Some(node) = todo.pop() {
+        for parent in parents(&node) {
+            edges.push((node.clone(), parent.clone()));
+            if parent != start && !found.contains(&parent) {
+                found.push(parent.clone());
+                todo.push(parent);
+            }
+        }
+    }
+    // 2. Sort them: a node goes out when no remaining node points to it.
+    let mut order = Vec::new();
+    let mut remaining = found.clone();
+    while !remaining.is_empty() {
+        let next = remaining
+            .iter()
+            .position(|n| !edges.iter().any(|(c, p)| p == n && remaining.contains(c)))
+            .unwrap_or(0); // A cycle in the data. We take any node.
+        order.push(remaining.remove(next));
+    }
+    order
+}
+
+/// The SPARQL query for the Wikidata Query Service that gets the hierarchy of some places.
+pub fn hierarchy_query(qids: &[String]) -> String {
+    let values: Vec<String> = qids.iter().filter(|q| is_qid(q)).map(|q| format!("wd:{q}")).collect();
+    format!(
+        "SELECT ?child ?parent ?en ?es WHERE {{
+  VALUES ?place {{ {} }}
+  ?place (wdt:P131|wdt:P17|wdt:P30)* ?child .
+  ?child wdt:P131|wdt:P17|wdt:P30 ?parent .
+  OPTIONAL {{ ?parent rdfs:label ?en FILTER(LANG(?en) = \"en\") }}
+  OPTIONAL {{ ?parent rdfs:label ?es FILTER(LANG(?es) = \"es\") }}
+}}",
+        values.join(" ")
+    )
+}
+
+/// Read the results of `hierarchy_query`.
+pub fn parse_hierarchy(json: &Value) -> Hierarchy {
+    let mut hierarchy = Hierarchy::default();
+    let Some(rows) = json["results"]["bindings"].as_array() else {
+        return hierarchy;
+    };
+    for row in rows {
+        let child = row["child"]["value"].as_str().and_then(qid_from_iri);
+        let parent = row["parent"]["value"].as_str().and_then(qid_from_iri);
+        let (Some(child), Some(parent)) = (child, parent) else {
+            continue;
+        };
+        hierarchy.link(child, parent);
+        let text = |key: &str| row[key]["value"].as_str().map(String::from);
+        let place = hierarchy.places.entry(parent.to_string()).or_insert_with(|| Place {
+            iri: format!("{WD_ENTITY}{parent}"),
+            label: parent.to_string(),
+            ..Place::default()
+        });
+        if let Some(en) = text("en") {
+            place.label = en;
+        } else if let (Some(es), true) = (text("es"), place.label == parent) {
+            place.label = es;
+        }
+        if let Some(es) = text("es") {
+            place.label_es = Some(es);
+        }
+    }
+    hierarchy
 }
 
 /// Return `true` if the text is a Wikidata item identifier like `Q42`.
@@ -172,6 +291,7 @@ fn connect_error(e: reqwest::Error) -> Error {
 pub struct WikidataClient {
     http: reqwest::Client,
     api: String,
+    sparql: String,
 }
 
 impl WikidataClient {
@@ -189,7 +309,14 @@ impl WikidataClient {
         WikidataClient {
             http,
             api: api.to_string(),
+            sparql: SPARQL_ENDPOINT.to_string(),
         }
+    }
+
+    /// Use another SPARQL endpoint. Tests use this to call a fake server.
+    pub fn with_sparql(mut self, endpoint: &str) -> Self {
+        self.sparql = endpoint.to_string();
+        self
     }
 
     async fn entity(&self, qid: &str) -> Result<Entity> {
@@ -258,6 +385,24 @@ impl PlaceService for WikidataClient {
         }
         Ok(place)
     }
+
+    async fn hierarchy(&self, qids: &[String]) -> Result<Hierarchy> {
+        if !qids.iter().any(|q| is_qid(q)) {
+            return Ok(Hierarchy::default());
+        }
+        let json: Value = self
+            .http
+            .get(&self.sparql)
+            .header("Accept", "application/sparql-results+json")
+            .query(&[("query", hierarchy_query(qids).as_str()), ("format", "json")])
+            .send()
+            .await
+            .map_err(connect_error)?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(parse_hierarchy(&json))
+    }
 }
 
 /// A place service that does not use the network.
@@ -270,6 +415,9 @@ impl PlaceService for NoPlaces {
         Err(Error::new("Wikidata is off. You can keep the place as text."))
     }
     async fn place(&self, _qid: &str) -> Result<Place> {
+        Err(Error::new("Wikidata is off."))
+    }
+    async fn hierarchy(&self, _qids: &[String]) -> Result<Hierarchy> {
         Err(Error::new("Wikidata is off."))
     }
 }
@@ -361,5 +509,46 @@ mod tests {
         let place = place_from_entity("Q5", parse_entity(&json, "Q5").unwrap());
         assert_eq!(place.label, "Alcalá");
         assert_eq!(place.iri, "http://www.wikidata.org/entity/Q5");
+    }
+
+    #[test]
+    fn we_read_the_hierarchy_of_a_place() {
+        let row = |child: &str, parent: &str, en: &str, es: &str| {
+            json!({"child": {"value": format!("{WD_ENTITY}{child}")}, "parent": {"value": format!("{WD_ENTITY}{parent}")},
+                   "en": {"value": en}, "es": {"value": es}})
+        };
+        // Seville (Q8717) -> Province of Seville (Q95088) -> Andalusia (Q5783) -> Spain (Q29) -> Europe (Q46).
+        // Seville also has a direct link to Spain (P17).
+        let json = json!({"results": {"bindings": [
+            row("Q5783", "Q29", "Spain", "España"),
+            row("Q8717", "Q29", "Spain", "España"),
+            row("Q95088", "Q5783", "Andalusia", "Andalucía"),
+            row("Q8717", "Q95088", "Province of Seville", "provincia de Sevilla"),
+            row("Q29", "Q46", "Europe", "Europa"),
+        ]}});
+        let h = parse_hierarchy(&json);
+        assert_eq!(h.links.len(), 5);
+        assert_eq!(h.places["Q5783"].label, "Andalusia");
+        assert_eq!(h.places["Q5783"].label_es.as_deref(), Some("Andalucía"));
+        assert_eq!(h.ancestors("Q8717"), ["Q95088", "Q5783", "Q29", "Q46"]);
+        assert_eq!(h.ancestors("Q46"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_cycle_does_not_stop_the_order() {
+        let order = ancestors_in_order("a", |n| match n {
+            "a" => vec!["b".into()],
+            "b" => vec!["c".into()],
+            "c" => vec!["b".into()],
+            _ => vec![],
+        });
+        assert_eq!(order.len(), 2);
+    }
+
+    #[test]
+    fn the_hierarchy_query_has_only_safe_identifiers() {
+        let q = hierarchy_query(&["Q1".to_string(), "Q2 } DROP".to_string()]);
+        assert!(q.contains("VALUES ?place { wd:Q1 }"));
+        assert!(!q.contains("DROP"));
     }
 }

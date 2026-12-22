@@ -91,3 +91,26 @@ async fn the_wikidata_client_finds_a_place_and_its_country() {
     assert_eq!(place.country.unwrap().label_es.as_deref(), Some("España"));
     assert!(client.place("bad").await.is_err());
 }
+
+#[tokio::test]
+async fn the_wikidata_client_gets_the_regions_with_sparql() {
+    let router = Router::new().route(
+        "/sparql",
+        get(|Query(q): Query<HashMap<String, String>>, headers: HeaderMap| async move {
+            assert!(q["query"].contains("VALUES ?place { wd:Q8717 }"));
+            assert_eq!(headers["accept"], "application/sparql-results+json");
+            let iri = |q: &str| json!({"value": format!("http://www.wikidata.org/entity/{q}")});
+            Json(json!({"results": {"bindings": [
+                {"child": iri("Q8717"), "parent": iri("Q5783"), "en": {"value": "Andalusia"}, "es": {"value": "Andalucía"}},
+                {"child": iri("Q5783"), "parent": iri("Q29"), "en": {"value": "Spain"}}
+            ]}}))
+        }),
+    );
+    let url = serve(router).await;
+    let client = WikidataClient::with_api(&format!("{url}/w/api.php")).with_sparql(&format!("{url}/sparql"));
+    let h = client.hierarchy(&["Q8717".to_string()]).await.unwrap();
+    assert_eq!(h.ancestors("Q8717"), ["Q5783", "Q29"]);
+    assert_eq!(h.places["Q5783"].label_es.as_deref(), Some("Andalucía"));
+    // With no valid identifier, we do not call the server.
+    assert!(client.hierarchy(&["bad".to_string()]).await.unwrap().links.is_empty());
+}

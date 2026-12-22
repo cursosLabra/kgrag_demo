@@ -230,3 +230,78 @@ async fn the_chat_can_use_the_fast_method() {
     assert!(html.contains("Fast method"));
     assert!(html.contains(r#"<option value="facts">"#));
 }
+
+/// Send a form. Return the status and the body.
+async fn post_body(router: &Router, uri: &str, form: &str) -> (StatusCode, String) {
+    let request = Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn the_compare_page_has_two_panels() {
+    let (_, router) = app(&[]);
+    let (status, html) = get(&router, "/compare").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(r#"id="qA""#) && html.contains(r#"id="qB""#));
+    assert!(html.contains(r#"<option value="verified" selected>"#));
+    assert!(html.contains(r#"href="/compare""#));
+}
+
+#[tokio::test]
+async fn a_compare_answer_does_not_change_the_chat() {
+    let (state, router) = app(&["Ana <b>."]);
+    state.graph.add_student("Ana").unwrap();
+    let (status, html) = post_body(&router, "/compare/ask", "question=Who%3F&mode=facts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Ana &lt;b&gt;."), "{html}");
+    assert!(html.contains("Fast method"));
+    assert!(state.turns.lock().await.is_empty());
+    let (status, _) = post_body(&router, "/compare/ask", "question=+&mode=facts").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_strict_method_shows_the_checks() {
+    use kgrag_demo::fakes::{lima, seville};
+    let (state, router) = app(&[
+        "Paco and Luis.\nCLAIMS\nBORN | Paco | Andalusia\nBORN | Luis | Andalusia",
+        "Paco.\nCLAIMS\nBORN | Paco | Andalusia",
+    ]);
+    let paco = state.graph.add_student("Paco").unwrap();
+    state.graph.set_birth_place(&paco, &seville()).unwrap();
+    let luis = state.graph.add_student("Luis").unwrap();
+    state.graph.set_birth_place(&luis, &lima()).unwrap();
+    let (_, html) = post_body(&router, "/compare/ask", "question=Andaluc%C3%ADa%3F&mode=verified").await;
+    assert!(html.contains(r#"<div class="a">Paco.</div>"#), "{html}");
+    assert!(html.contains("VERIFIED"));
+    assert!(html.contains("This was the first answer"));
+    assert!(html.contains("Paco and Luis."));
+    assert!(html.contains("Checks: 1 verified, 0 wrong."));
+}
+
+#[tokio::test]
+async fn place_names_are_suggested_as_json() {
+    let (_, router) = app(&[]);
+    let (status, json) = get(&router, "/places/suggest?q=madrid").await;
+    assert_eq!(status, StatusCode::OK);
+    let items: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(items[0]["qid"], "Q2807");
+    assert_eq!(items[0]["label"], "Madrid");
+    let (_, json) = get(&router, "/places/suggest?q=m").await;
+    assert_eq!(json, "[]");
+}
+
+#[tokio::test]
+async fn the_birth_place_page_has_the_autocomplete() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let (_, html) = get(&router, &format!("/people/{ana}/birthplace?back={ana}")).await;
+    assert!(html.contains("/places/suggest?q="));
+    assert!(html.contains(r#"id="pickQid""#));
+}
