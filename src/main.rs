@@ -38,6 +38,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Ok(endpoint) = std::env::var("WIKIDATA_SPARQL") {
             client = client.with_sparql(&endpoint);
         }
+        // Wikimedia asks each API client for a contact: an email address or a URL.
+        let contact = std::env::var("WIKIDATA_CONTACT").ok();
+        client = client.with_contact(contact.as_deref());
+        if contact.is_none_or(|c| c.trim().is_empty()) {
+            println!(
+                "Note: set WIKIDATA_CONTACT to your email address or a URL. Wikimedia can limit clients without a contact."
+            );
+        }
         Arc::new(client)
     } else {
         Arc::new(NoPlaces)

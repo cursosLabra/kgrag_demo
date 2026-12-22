@@ -79,8 +79,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/students", get(students).post(add_students))
-        .route("/students/{id}", get(student))
+        .route("/students/{id}", get(person_page))
         .route("/students/{id}/relatives", post(add_relative))
+        .route("/people/{id}", get(person_page))
+        .route("/people/{id}/relatives", post(add_relative))
         .route("/students/{id}/graph", get(neighbourhood_page))
         .route("/students/{id}/graph.html", get(neighbourhood_diagram))
         .route("/people/{id}/name", post(set_name))
@@ -257,12 +259,13 @@ fn not_found(id: &str) -> WebError {
     WebError::with_values("There is no person with the identifier '{id}'.", &[("id", id)])
 }
 
-/// Go back to the student page, or to the list if `back` is not a student.
-fn back_to(back: &str) -> Redirect {
-    if is_person_id(back) {
-        Redirect::to(&format!("/students/{back}"))
-    } else {
-        Redirect::to("/students")
+/// Go back to the page of a person: `/students/{id}` for a student, `/people/{id}` for a relative.
+/// If the person does not exist, go to the list of students.
+fn back_to(app: &App, back: &str) -> Redirect {
+    match app.graph.person(back).filter(|_| is_person_id(back)) {
+        Some(p) if p.is_student => Redirect::to(&format!("/students/{back}")),
+        Some(_) => Redirect::to(&format!("/people/{back}")),
+        None => Redirect::to("/students"),
     }
 }
 
@@ -285,14 +288,12 @@ async fn add_students(State(app): State<AppState>, Form(form): Form<NamesForm>) 
     Ok(Redirect::to("/students"))
 }
 
-async fn student(State(app): State<AppState>, lang: Lang, Path(id): Path<String>) -> WebResult<Html<String>> {
-    let person = app
-        .graph
-        .person(&id)
-        .filter(|p| p.is_student)
-        .ok_or_else(|| not_found(&id))?;
+/// The page of a student or of a relative.
+/// From this page you can go to each relative and add more family, for example the father of the father.
+async fn person_page(State(app): State<AppState>, lang: Lang, Path(id): Path<String>) -> WebResult<Html<String>> {
+    let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
     let relatives = app.graph.relatives(&id)?;
-    Ok(Html(html::student(lang, &person, &relatives)))
+    Ok(Html(html::person(lang, &person, &relatives)))
 }
 
 #[derive(Deserialize)]
@@ -310,7 +311,7 @@ async fn add_relative(
     let relation = Relation::from_key(&form.relation)
         .ok_or_else(|| WebError::with_values("Unknown relation '{relation}'.", &[("relation", &form.relation)]))?;
     app.graph.add_relative(&id, relation, Some(&form.name))?;
-    Ok(back_to(&id))
+    Ok(back_to(&app, &id))
 }
 
 #[derive(Deserialize)]
@@ -331,7 +332,7 @@ async fn set_name(
         return Err(Error::new("A student must have a first name.").into());
     }
     app.graph.set_name(&id, &form.name)?;
-    Ok(back_to(&form.back))
+    Ok(back_to(&app, &form.back))
 }
 
 #[derive(Deserialize)]
@@ -349,7 +350,7 @@ async fn delete_person(
     app.graph.remove_person(&id)?;
     // After we remove a student, the student page does not exist.
     let back = if form.back == id { "" } else { &form.back };
-    Ok(back_to(back))
+    Ok(back_to(&app, back))
 }
 
 #[derive(Deserialize)]
@@ -396,7 +397,7 @@ async fn set_birth_place(
         _ => return Err(Error::new("Choose a place first.").into()),
     };
     app.graph.set_birth_place(&id, &place)?;
-    Ok(back_to(&form.back))
+    Ok(back_to(&app, &form.back))
 }
 
 async fn clear_birth_place(
@@ -405,7 +406,7 @@ async fn clear_birth_place(
     Form(form): Form<BackForm>,
 ) -> WebResult<Redirect> {
     app.graph.clear_birth_place(&id)?;
-    Ok(back_to(&form.back))
+    Ok(back_to(&app, &form.back))
 }
 
 /// The options of the family graph page, from the URL query.

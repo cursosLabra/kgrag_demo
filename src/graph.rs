@@ -24,7 +24,7 @@ use crate::relation::{Gender, Kind, Relation, Side};
 use crate::wikidata::{Hierarchy, Place, ancestors_in_order, qid_from_iri};
 use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use oxigraph::model::vocab::{rdf, rdfs};
-use oxigraph::model::{GraphNameRef, Literal, NamedNode, Quad, Term};
+use oxigraph::model::{GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Quad, Term};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
 use std::path::{Path, PathBuf};
@@ -364,12 +364,30 @@ impl FamilyGraph {
         }
     }
 
-    /// Add a relative to a student. The name is not necessary.
+    /// Add a relative to a person (a student or a relative). The name is not necessary.
+    /// For example, add the father of the father of a student.
     /// Return the identifier of the new person.
-    pub fn add_relative(&self, student_id: &str, relation: Relation, name: Option<&str>) -> Result<String> {
-        let student = self.student_node(student_id)?;
+    pub fn add_relative(&self, id: &str, relation: Relation, name: Option<&str>) -> Result<String> {
+        let student = self.person_node_checked(id)?;
         let has_parent = kg("hasParent");
-        let relative = self.new_person(name, Some(relation.gender))?;
+        // A person has one father and one mother.
+        if relation.kind == Kind::Parent {
+            let parents = self.linked_persons(&student, &has_parent);
+            let same = parents.iter().find(|p| {
+                relation.gender.is_some()
+                    && self.text(p, &kg("gender"), None).as_deref() == relation.gender.map(Gender::as_str)
+            });
+            if let Some(parent) = same {
+                let who = self.read_person(parent).map(|p| p.display_name()).unwrap_or_default();
+                return Err(Error::new(format!(
+                    "This person already has this parent: {who}. Change the name of {who} instead."
+                )));
+            }
+            if parents.len() >= 2 {
+                return Err(Error::new("This person already has two parents."));
+            }
+        }
+        let relative = self.new_person(name, relation.gender)?;
         match relation.kind {
             Kind::Parent => self.add(&student, &has_parent, relative.clone())?,
             Kind::Child => self.add(&relative, &has_parent, student)?,
@@ -408,6 +426,18 @@ impl FamilyGraph {
         Ok(parent)
     }
 
+    /// The node of a person. It is an error if there is no such person.
+    fn person_node_checked(&self, id: &str) -> Result<NamedNode> {
+        let node = person_node(id)?;
+        if !self
+            .objects(&node, &rdf::TYPE.into_owned())
+            .contains(&kg("Person").into())
+        {
+            return Err(Error::new(format!("There is no person with the identifier '{id}'.")));
+        }
+        Ok(node)
+    }
+
     fn student_node(&self, id: &str) -> Result<NamedNode> {
         let node = person_node(id)?;
         if !self
@@ -419,10 +449,10 @@ impl FamilyGraph {
         Ok(node)
     }
 
-    /// All the known relatives of a student, in the order of `Relation::all()`.
-    /// We skip persons with no gender, because we cannot name the relation.
-    pub fn relatives(&self, student_id: &str) -> Result<Vec<Relative>> {
-        let student = self.student_node(student_id)?;
+    /// All the known relatives of a person (a student or a relative), parents first.
+    /// A relative with no gender gets a general name, for example "Child".
+    pub fn relatives(&self, id: &str) -> Result<Vec<Relative>> {
+        let student = self.person_node_checked(id)?;
         let has_parent = kg("hasParent");
         let has_sibling = kg("hasSibling");
         let mut found: Vec<(Kind, NamedNode)> = Vec::new();
@@ -445,16 +475,19 @@ impl FamilyGraph {
         for child in self.subjects(&has_parent, &student.clone().into()) {
             found.push((Kind::Child, child));
         }
-        let order = Relation::all();
         let mut relatives: Vec<Relative> = found
             .into_iter()
             .filter_map(|(kind, node)| {
                 let person = self.read_person(&node)?;
-                let relation = Relation::new(kind, person.gender?);
+                let relation = Relation {
+                    kind,
+                    gender: person.gender,
+                };
                 Some(Relative { relation, person })
             })
             .collect();
-        relatives.sort_by_key(|r| (order.iter().position(|o| *o == r.relation), r.person.id.clone()));
+        relatives.sort_by_key(|r| (r.relation.order(), r.person.id.clone()));
+        relatives.dedup_by(|a, b| a.person.id == b.person.id && a.relation == b.relation);
         Ok(relatives)
     }
 
@@ -710,6 +743,34 @@ impl FamilyGraph {
                     person_line(&relative.person)
                 );
             }
+        }
+        // Links that the lines above do not show, for example the parents of a grandparent.
+        let mut known: Vec<String> = Vec::new();
+        for student in self.students()? {
+            known.push(student.id.clone());
+            known.extend(self.relatives(&student.id)?.into_iter().map(|r| r.person.id));
+        }
+        let mut other = String::new();
+        for (link, text) in [("hasParent", "has the parent"), ("hasSibling", "has the sibling")] {
+            for quad in self
+                .store
+                .quads_for_pattern(None, Some((&kg(link)).into()), None, Some(GraphNameRef::DefaultGraph))
+                .filter_map(|q| q.ok())
+            {
+                let (NamedOrBlankNode::NamedNode(a), Term::NamedNode(b)) = (quad.subject, quad.object) else {
+                    continue;
+                };
+                let (Some(a), Some(b)) = (self.read_person(&a), self.read_person(&b)) else {
+                    continue;
+                };
+                if known.contains(&a.id) && known.contains(&b.id) {
+                    continue;
+                }
+                other += &format!("- {} {text} {}\n", person_line(&a), person_line(&b));
+            }
+        }
+        if !other.is_empty() {
+            out += &format!("\nOTHER FAMILY LINKS\n{other}");
         }
         // The regions of the birth places. They help with questions like "Who was born in Andalusia?".
         let mut places: Vec<Place> = Vec::new();
@@ -1177,5 +1238,33 @@ mod tests {
         assert_eq!(shorten("http://www.wikidata.org/entity/Q29"), "wd:Q29");
         assert_eq!(shorten("http://example.org/kg#Student"), "kg:Student");
         assert_eq!(shorten("http://other.org/x"), "http://other.org/x");
+    }
+
+    #[test]
+    fn a_person_has_only_one_father() {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Kind::Parent, Gender::Male), Some("Juan"))
+            .unwrap();
+        let error = g
+            .add_relative(&ana, Relation::new(Kind::Parent, Gender::Male), Some("Tomas"))
+            .unwrap_err();
+        assert!(error.0.contains("already has this parent: Juan"), "{}", error.0);
+        g.add_relative(&ana, Relation::new(Kind::Parent, Gender::Female), Some("Rosa"))
+            .unwrap();
+        // A grandparent uses the parent that exists. It does not add a new father.
+        g.add_relative(
+            &ana,
+            Relation::new(Kind::Grandparent(Side::Father), Gender::Male),
+            Some("Paco"),
+        )
+        .unwrap();
+        let fathers = g
+            .relatives(&ana)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.relation.label() == "Father")
+            .count();
+        assert_eq!(fathers, 1);
     }
 }

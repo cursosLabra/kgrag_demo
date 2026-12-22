@@ -163,3 +163,93 @@ async fn an_http_error_shows_the_status_and_the_message() {
         "The LLM API answered HTTP 400 Bad Request: API key not valid. Please pass a valid API key. (INVALID_ARGUMENT)"
     );
 }
+
+/// A fake Wikidata API that counts the requests.
+/// After `limit` requests, it answers "429 Too Many Requests".
+async fn counting_wikidata(limit: usize) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let router = Router::new().route(
+        "/w/api.php",
+        get(move |headers: HeaderMap| {
+            let log = log.clone();
+            async move {
+                let agent = headers["user-agent"].to_str().unwrap().to_string();
+                let count = {
+                    let mut log = log.lock().unwrap();
+                    log.push(agent);
+                    log.len()
+                };
+                if count > limit {
+                    return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")], "slow down").into_response();
+                }
+                Json(json!({"search": [{"id": "Q8717", "label": "Sevilla", "description": "city in Spain"}]}))
+                    .into_response()
+            }
+        }),
+    );
+    (serve(router).await, seen)
+}
+
+#[tokio::test]
+async fn the_wikidata_client_sends_the_contact_and_uses_a_cache() {
+    let (url, seen) = counting_wikidata(10).await;
+    let client = WikidataClient::with_api(&format!("{url}/w/api.php")).with_contact(Some("https://example.org/demo"));
+    for text in ["Sevilla", "sevilla", "Sevilla "] {
+        assert_eq!(client.search(text).await.unwrap()[0].qid, "Q8717");
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "the same search must use the cache");
+    assert!(
+        seen[0].contains("(https://example.org/demo; teaching demo)"),
+        "{}",
+        seen[0]
+    );
+}
+
+#[tokio::test]
+async fn the_wikidata_client_waits_after_too_many_requests() {
+    let (url, seen) = counting_wikidata(1).await;
+    let client = WikidataClient::with_api(&format!("{url}/w/api.php"));
+    client.search("Lima").await.unwrap();
+    let error = client.search("Quito").await.unwrap_err();
+    assert!(
+        error.0.contains("too many requests (HTTP 429). Wait 30 s"),
+        "{}",
+        error.0
+    );
+    // During the pause, the client does not send requests.
+    let error = client.search("Cusco").await.unwrap_err();
+    assert!(error.0.contains("HTTP 429"));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    // Answers in the cache still work.
+    assert!(client.search("Lima").await.is_ok());
+}
+
+#[tokio::test]
+async fn the_wikidata_client_sends_one_request_at_a_time() {
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let most = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (a, m) = (active.clone(), most.clone());
+    let router = Router::new().route(
+        "/w/api.php",
+        get(move || {
+            let (a, m) = (a.clone(), m.clone());
+            async move {
+                use std::sync::atomic::Ordering::SeqCst;
+                let now = a.fetch_add(1, SeqCst) + 1;
+                m.fetch_max(now, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                a.fetch_sub(1, SeqCst);
+                Json(json!({"search": []}))
+            }
+        }),
+    );
+    let url = serve(router).await;
+    let client = WikidataClient::with_api(&format!("{url}/w/api.php"));
+    let searches = ["a1", "b2", "c3", "d4"].map(|t| client.search(t));
+    futures::future::join_all(searches).await;
+    assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

@@ -70,6 +70,7 @@ These persons are not real.
 | `/`         | See the status: students, persons, places, LLM.              |
 | `/students` | Add students. Write one first name on each line.             |
 | `/students/{id}` | Add relatives. Set birth places. Remove data.           |
+| `/people/{id}` | The page of a relative. Add its family, for example the father of the father. |
 | `/students/{id}/graph` | See the family graph of a student. rudof draws it. |
 | `/chat`     | Ask questions in English or Spanish.                         |
 | `/compare`  | Ask two questions side by side. Compare the answers.         |
@@ -119,6 +120,22 @@ A test checks that each text in the code has a Spanish translation.
 - With a local LLM (Ollama), no data goes to the Internet.
 - With a cloud LLM API (OpenAI, Gemini, Anthropic), the questions and the class facts go to that API.
 
+## The family of a relative
+
+On a student page, click a relation, for example "Father".
+The page of the father opens. It shows his family from his point of view.
+For example, the student is his "Child", and his father is "Father".
+
+On this page, you can add the family of the father.
+For example, add his father. For the student, this person is the grandfather.
+Then open the page of the grandfather and add his father, and so on.
+
+Rules:
+- A person has only one father and one mother. To change one, change the name.
+- A student has no gender in the data. Thus the student is a "Child" on the page of a parent.
+- The chat also knows these links. The facts text has the part "OTHER FAMILY LINKS".
+- If you remove a relative, the demo also removes relatives that have no more links.
+
 ## Birth places and Wikidata
 
 On the student page, click "change" next to a birth place.
@@ -154,6 +171,31 @@ You can use a Wikidata mirror with these settings:
 |-------------------|------------------------------------------|
 | `WIKIDATA_API`    | `https://www.wikidata.org/w/api.php`     |
 | `WIKIDATA_SPARQL` | `https://query.wikidata.org/sparql`      |
+| `WIKIDATA_CONTACT`| Not set. Set your email address or a URL. |
+
+### The Wikimedia rules for API clients
+
+Wikimedia limits the number of requests from each client.
+A client that breaks the rules gets "HTTP 429 Too Many Requests".
+The demo follows these rules:
+
+- The User-Agent header has a contact. Set `WIKIDATA_CONTACT` to your email address or a URL.
+  Without a contact, Wikimedia can limit the demo much more.
+- The demo sends one request at a time, with a short gap between requests.
+- The demo keeps the answers in a cache. It does not ask the same thing twice.
+- The autocomplete waits until you stop typing. The browser also keeps the answers.
+- After HTTP 429, the demo sends no request until the time in `Retry-After` ends.
+  The page tells you how long to wait. You can also keep the place as text.
+- The demo accepts compressed (gzip) answers.
+
+In fish:
+
+```fish
+set -gx WIKIDATA_CONTACT you@example.org
+cargo run --release
+```
+
+In Nushell: `$env.WIKIDATA_CONTACT = "you@example.org"`. In Bash: `export WIKIDATA_CONTACT=you@example.org`.
 
 ## The strict method: check the facts
 

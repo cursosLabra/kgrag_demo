@@ -85,7 +85,103 @@ async fn we_add_a_relative_on_the_student_page() {
     let (_, html) = get(&router, &location).await;
     assert!(html.contains("Grandmother (mother side)"));
     assert!(html.contains(r#"value="Lola""#));
-    assert!(html.contains("<td>Mother</td>"));
+    assert!(html.contains(">Mother</a>"));
+}
+
+#[tokio::test]
+async fn we_go_to_the_father_and_add_his_father() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=father&name=Juan",
+    )
+    .await;
+    let juan = state.graph.persons_named("Juan")[0].id.clone();
+
+    // The student page has a link to the page of the father.
+    let (_, html) = get(&router, &format!("/students/{ana}")).await;
+    assert!(html.contains(&format!(r#"<a href="/people/{juan}""#)), "{html}");
+
+    // The page of the father shows the student as his child.
+    let (status, html) = get(&router, &format!("/people/{juan}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Juan"));
+    assert!(html.contains(">Child</a>"), "{html}");
+    assert!(html.contains(&format!(r#"action="/people/{juan}/relatives""#)));
+
+    // Add the father of the father. We stay on the page of the father.
+    let (status, location) = post(
+        &router,
+        &format!("/people/{juan}/relatives"),
+        "relation=father&name=Paco",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, format!("/people/{juan}"));
+    let (_, html) = get(&router, &location).await;
+    assert!(html.contains(r#"value="Paco""#));
+
+    // For the student, Paco is the grandfather on the father side.
+    let (_, html) = get(&router, &format!("/students/{ana}")).await;
+    assert!(html.contains("Grandfather (father side)"));
+
+    // We can go one more step: the father of Paco.
+    let paco = state.graph.persons_named("Paco")[0].id.clone();
+    post(
+        &router,
+        &format!("/people/{paco}/relatives"),
+        "relation=father&name=Tomas",
+    )
+    .await;
+    let (_, html) = get(&router, &format!("/people/{paco}")).await;
+    assert!(html.contains(r#"value="Tomas""#));
+    // The chat facts also have the new link.
+    let facts = state.graph.facts_text().unwrap();
+    assert!(facts.contains("OTHER FAMILY LINKS"), "{facts}");
+    assert!(facts.contains("Tomas"), "{facts}");
+}
+
+#[tokio::test]
+async fn the_page_of_a_relative_is_also_in_spanish() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=mother&name=Rosa",
+    )
+    .await;
+    let rosa = state.graph.persons_named("Rosa")[0].id.clone();
+    let (_, html) = get(&router, &format!("/people/{rosa}?lang=es")).await;
+    assert!(html.contains(">Hijo o hija</a>"), "{html}");
+    assert!(html.contains("Esta persona es un familiar."));
+}
+
+#[tokio::test]
+async fn removing_a_relative_goes_to_the_next_relative() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=father&name=Juan",
+    )
+    .await;
+    let juan = state.graph.persons_named("Juan")[0].id.clone();
+    post(
+        &router,
+        &format!("/people/{juan}/relatives"),
+        "relation=father&name=Paco",
+    )
+    .await;
+    let paco = state.graph.persons_named("Paco")[0].id.clone();
+    let (_, location) = post(&router, &format!("/people/{paco}/delete"), &format!("back={juan}")).await;
+    assert_eq!(location, format!("/people/{juan}"));
+    assert!(state.graph.person(&paco).is_none());
+    let (_, html) = get(&router, &format!("/people/{paco}")).await;
+    assert!(html.contains("There is no person"));
 }
 
 #[tokio::test]

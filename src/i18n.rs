@@ -563,6 +563,24 @@ pub const CATALOG: &[(&str, &str)] = &[
         "An OpenAI key usually starts with sk-.",
         "Una clave de OpenAI suele empezar por sk-.",
     ),
+    // Person pages
+    ("student", "estudiante"),
+    ("relative", "familiar"),
+    ("Open the page of this person", "Abrir la página de esta persona"),
+    ("Family of this person", "Familia de esta persona"),
+    ("Remove this person", "Quitar esta persona"),
+    (
+        "This person is a relative. The relations below are from the point of view of this person.",
+        "Esta persona es un familiar. Las relaciones de abajo son desde el punto de vista de esta persona.",
+    ),
+    (
+        "Click a relation to open the page of that person. There you can add its family, for example the father of the father.",
+        "Pulsa una relación para abrir la página de esa persona. Allí puedes añadir su familia, por ejemplo el padre del padre.",
+    ),
+    (
+        "This person already has two parents.",
+        "Esta persona ya tiene dos padres.",
+    ),
 ];
 
 #[cfg(test)]

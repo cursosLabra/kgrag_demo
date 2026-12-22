@@ -1,6 +1,6 @@
 //! The family relations that a student can add.
 //!
-//! All relations are from the point of view of the student.
+//! All relations are from the point of view of one person, usually a student.
 //! The graph stores only three basic links:
 //! `kg:hasParent`, `kg:hasSibling` and `kg:gender`.
 //! All other relations come from these links.
@@ -74,16 +74,47 @@ pub enum Kind {
     ParentSibling(Side),
 }
 
-/// A family relation from the point of view of a student.
+/// A family relation from the point of view of a person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Relation {
     pub kind: Kind,
-    pub gender: Gender,
+    /// The gender of the relative. `None` if we do not know it, for example for a student.
+    pub gender: Option<Gender>,
 }
 
 impl Relation {
     pub const fn new(kind: Kind, gender: Gender) -> Self {
-        Relation { kind, gender }
+        Relation {
+            kind,
+            gender: Some(gender),
+        }
+    }
+
+    /// A relation to a relative with no known gender, for example "Child".
+    pub const fn unknown_gender(kind: Kind) -> Self {
+        Relation { kind, gender: None }
+    }
+
+    /// The place of the relation in lists: parents first, then siblings, and so on.
+    pub fn order(self) -> (usize, usize) {
+        let kind = [
+            Kind::Parent,
+            Kind::Sibling,
+            Kind::Child,
+            Kind::Grandparent(Side::Father),
+            Kind::Grandparent(Side::Mother),
+            Kind::ParentSibling(Side::Father),
+            Kind::ParentSibling(Side::Mother),
+        ]
+        .iter()
+        .position(|k| *k == self.kind)
+        .unwrap_or(usize::MAX);
+        let gender = match self.gender {
+            Some(Gender::Male) => 0,
+            Some(Gender::Female) => 1,
+            None => 2,
+        };
+        (kind, gender)
     }
 
     /// All the relations, in the order for the web form.
@@ -131,16 +162,21 @@ impl Relation {
         use Kind::*;
         if lang == Lang::Es {
             let base = match (self.kind, self.gender) {
-                (Parent, Male) => "Padre",
-                (Parent, Female) => "Madre",
-                (Sibling, Male) => "Hermano",
-                (Sibling, Female) => "Hermana",
-                (Child, Male) => "Hijo",
-                (Child, Female) => "Hija",
-                (Grandparent(_), Male) => "Abuelo",
-                (Grandparent(_), Female) => "Abuela",
-                (ParentSibling(_), Male) => "Tío",
-                (ParentSibling(_), Female) => "Tía",
+                (Parent, None) => "Padre o madre",
+                (Sibling, None) => "Hermano o hermana",
+                (Child, None) => "Hijo o hija",
+                (Grandparent(_), None) => "Abuelo o abuela",
+                (ParentSibling(_), None) => "Tío o tía",
+                (Parent, Some(Male)) => "Padre",
+                (Parent, Some(Female)) => "Madre",
+                (Sibling, Some(Male)) => "Hermano",
+                (Sibling, Some(Female)) => "Hermana",
+                (Child, Some(Male)) => "Hijo",
+                (Child, Some(Female)) => "Hija",
+                (Grandparent(_), Some(Male)) => "Abuelo",
+                (Grandparent(_), Some(Female)) => "Abuela",
+                (ParentSibling(_), Some(Male)) => "Tío",
+                (ParentSibling(_), Some(Female)) => "Tía",
             };
             return match self.kind {
                 Grandparent(side) | ParentSibling(side) => {
@@ -154,16 +190,21 @@ impl Relation {
             };
         }
         let base = match (self.kind, self.gender) {
-            (Parent, Male) => "Father",
-            (Parent, Female) => "Mother",
-            (Sibling, Male) => "Brother",
-            (Sibling, Female) => "Sister",
-            (Child, Male) => "Son",
-            (Child, Female) => "Daughter",
-            (Grandparent(_), Male) => "Grandfather",
-            (Grandparent(_), Female) => "Grandmother",
-            (ParentSibling(_), Male) => "Uncle",
-            (ParentSibling(_), Female) => "Aunt",
+            (Parent, None) => "Parent",
+            (Sibling, None) => "Sibling",
+            (Child, None) => "Child",
+            (Grandparent(_), None) => "Grandparent",
+            (ParentSibling(_), None) => "Uncle or aunt",
+            (Parent, Some(Male)) => "Father",
+            (Parent, Some(Female)) => "Mother",
+            (Sibling, Some(Male)) => "Brother",
+            (Sibling, Some(Female)) => "Sister",
+            (Child, Some(Male)) => "Son",
+            (Child, Some(Female)) => "Daughter",
+            (Grandparent(_), Some(Male)) => "Grandfather",
+            (Grandparent(_), Some(Female)) => "Grandmother",
+            (ParentSibling(_), Some(Male)) => "Uncle",
+            (ParentSibling(_), Some(Female)) => "Aunt",
         };
         match self.kind {
             Grandparent(side) | ParentSibling(side) => {
@@ -230,6 +271,16 @@ mod tests {
     fn the_side_comes_from_the_parent_gender() {
         assert_eq!(Side::of_parent(Gender::Female), Side::Mother);
         assert_eq!(Side::Father.parent_gender(), Gender::Male);
+    }
+
+    #[test]
+    fn a_relative_can_have_no_gender() {
+        let child = Relation::unknown_gender(Kind::Child);
+        assert_eq!(child.label(), "Child");
+        assert_eq!(child.label_in(Lang::Es), "Hijo o hija");
+        let son = Relation::new(Kind::Child, Gender::Male);
+        assert!(son.order() < child.order());
+        assert!(Relation::new(Kind::Parent, Gender::Female).order() < son.order());
     }
 
     #[test]

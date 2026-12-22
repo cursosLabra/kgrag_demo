@@ -9,6 +9,8 @@ use crate::i18n::Lang;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The start of all Wikidata entity IRIs.
 pub const WD_ENTITY: &str = "http://www.wikidata.org/entity/";
@@ -17,7 +19,35 @@ pub const LOCAL_PLACE: &str = "http://example.org/kg/place/";
 
 const API: &str = "https://www.wikidata.org/w/api.php";
 const SPARQL_ENDPOINT: &str = "https://query.wikidata.org/sparql";
-const USER_AGENT: &str = "kgrag-demo/0.1 (teaching demo; Rust)";
+
+/// The most answers that the client keeps in its cache.
+const MAX_CACHED: usize = 2000;
+/// The shortest time between two requests to Wikidata.
+const MIN_GAP: Duration = Duration::from_millis(200);
+/// The pause after a "429 Too Many Requests" answer without a `Retry-After` header.
+const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
+
+/// The User-Agent header for Wikidata.
+/// The Wikimedia User-Agent policy asks for a contact: an email address or a URL.
+/// Wikimedia can block or limit clients without a contact.
+pub fn user_agent(contact: Option<&str>) -> String {
+    let contact: Option<String> = contact
+        .map(|c| c.chars().filter(|ch| !ch.is_control()).collect::<String>())
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+    match contact {
+        Some(contact) => format!("kgrag-demo/0.2 ({contact}; teaching demo) reqwest/0.13"),
+        None => "kgrag-demo/0.2 (teaching demo; no contact set) reqwest/0.13".to_string(),
+    }
+}
+
+/// Read the `Retry-After` header: a number of seconds. We do not read the date form.
+pub fn retry_after(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| Duration::from_secs(s.clamp(1, 3600)))
+        .unwrap_or(DEFAULT_PAUSE)
+}
 
 /// A place, for example a city or a country.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -305,11 +335,36 @@ fn connect_error(e: reqwest::Error) -> Error {
     Error::new(format!("Cannot connect to Wikidata. ({})", e.without_url()))
 }
 
+/// The message when Wikidata asked us to wait.
+fn wait_error(left: Duration) -> Error {
+    Error::new(format!(
+        "Wikidata received too many requests (HTTP 429). Wait {} s and try again. You can also keep the place as text.",
+        left.as_secs().max(1)
+    ))
+}
+
+/// The time of the last request, and the end of a pause that Wikidata asked for.
+#[derive(Default)]
+struct Gate {
+    last: Option<Instant>,
+    paused_until: Option<Instant>,
+}
+
 /// The real place service. It calls the Wikidata API.
+///
+/// It follows the Wikimedia rules for API clients:
+/// - The User-Agent header has a contact (`WIKIDATA_CONTACT`).
+/// - It sends one request at a time, with a short gap between requests.
+/// - It keeps the answers in a cache. It does not ask the same thing twice.
+/// - After "429 Too Many Requests", it sends nothing until the pause ends (`Retry-After`).
+/// - It accepts compressed (gzip) answers.
 pub struct WikidataClient {
     http: reqwest::Client,
     api: String,
     sparql: String,
+    user_agent: String,
+    cache: Mutex<HashMap<String, Value>>,
+    gate: tokio::sync::Mutex<Gate>,
 }
 
 impl WikidataClient {
@@ -320,14 +375,16 @@ impl WikidataClient {
     /// Use another API address. Tests use this to call a fake server.
     pub fn with_api(api: &str) -> Self {
         let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(Duration::from_secs(15))
             .build()
             .expect("the HTTP client must start");
         WikidataClient {
             http,
             api: api.to_string(),
             sparql: SPARQL_ENDPOINT.to_string(),
+            user_agent: user_agent(None),
+            cache: Mutex::new(HashMap::new()),
+            gate: tokio::sync::Mutex::new(Gate::default()),
         }
     }
 
@@ -337,23 +394,82 @@ impl WikidataClient {
         self
     }
 
-    async fn entity(&self, qid: &str) -> Result<Entity> {
-        let json: Value = self
+    /// Put a contact (an email address or a URL) in the User-Agent header.
+    pub fn with_contact(mut self, contact: Option<&str>) -> Self {
+        self.user_agent = user_agent(contact);
+        self
+    }
+
+    /// The User-Agent header that the client sends.
+    pub fn user_agent(&self) -> &str {
+        &self.user_agent
+    }
+
+    fn cached(&self, key: &str) -> Option<Value> {
+        self.cache.lock().expect("the cache lock must work").get(key).cloned()
+    }
+
+    /// Send a GET request and read the JSON answer. Use the cache first.
+    async fn get_json(&self, url: &str, params: &[(&str, &str)], accept: Option<&str>) -> Result<Value> {
+        let key = format!("{url}?{}", serde_json::to_string(params).unwrap_or_default());
+        if let Some(json) = self.cached(&key) {
+            return Ok(json);
+        }
+        // One request at a time. Other requests wait here.
+        let mut gate = self.gate.lock().await;
+        // Another request can have got the same answer while we waited.
+        if let Some(json) = self.cached(&key) {
+            return Ok(json);
+        }
+        let now = Instant::now();
+        if let Some(until) = gate.paused_until.filter(|u| *u > now) {
+            return Err(wait_error(until - now));
+        }
+        if let Some(last) = gate.last {
+            let next = last + MIN_GAP;
+            if next > now {
+                tokio::time::sleep(next - now).await;
+            }
+        }
+        let mut request = self
             .http
-            .get(&self.api)
-            .query(&[
-                ("action", "wbgetentities"),
-                ("ids", qid),
-                ("props", "labels|descriptions|claims"),
-                ("languages", "en|es"),
-                ("format", "json"),
-            ])
-            .send()
-            .await
-            .map_err(connect_error)?
-            .error_for_status()?
-            .json()
-            .await?;
+            .get(url)
+            .header(reqwest::header::USER_AGENT, &self.user_agent)
+            .query(params);
+        if let Some(accept) = accept {
+            request = request.header(reqwest::header::ACCEPT, accept);
+        }
+        let sent = request.send().await;
+        gate.last = Some(Instant::now());
+        let response = sent.map_err(connect_error)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let header = response.headers().get(reqwest::header::RETRY_AFTER);
+            let pause = retry_after(header.and_then(|v| v.to_str().ok()));
+            gate.paused_until = Some(Instant::now() + pause);
+            return Err(wait_error(pause));
+        }
+        if !status.is_success() {
+            return Err(Error::new(format!("Wikidata answered HTTP {status}.")));
+        }
+        let json: Value = response.json().await?;
+        let mut cache = self.cache.lock().expect("the cache lock must work");
+        if cache.len() >= MAX_CACHED {
+            cache.clear();
+        }
+        cache.insert(key, json.clone());
+        Ok(json)
+    }
+
+    async fn entity(&self, qid: &str) -> Result<Entity> {
+        let params = [
+            ("action", "wbgetentities"),
+            ("ids", qid),
+            ("props", "labels|descriptions|claims"),
+            ("languages", "en|es"),
+            ("format", "json"),
+        ];
+        let json = self.get_json(&self.api, &params, None).await?;
         parse_entity(&json, qid).ok_or_else(|| Error::new(format!("Wikidata has no item {qid}")))
     }
 }
@@ -371,24 +487,18 @@ impl PlaceService for WikidataClient {
     }
 
     async fn search_in(&self, text: &str, lang: Lang) -> Result<Vec<Candidate>> {
-        let json: Value = self
-            .http
-            .get(&self.api)
-            .query(&[
-                ("action", "wbsearchentities"),
-                ("search", text),
-                ("language", lang.code()),
-                ("uselang", lang.code()),
-                ("type", "item"),
-                ("limit", "8"),
-                ("format", "json"),
-            ])
-            .send()
-            .await
-            .map_err(connect_error)?
-            .error_for_status()?
-            .json()
-            .await?;
+        // The same search with other upper and lower case letters gives the same answer.
+        let text = text.trim().to_lowercase();
+        let params = [
+            ("action", "wbsearchentities"),
+            ("search", text.as_str()),
+            ("language", lang.code()),
+            ("uselang", lang.code()),
+            ("type", "item"),
+            ("limit", "8"),
+            ("format", "json"),
+        ];
+        let json = self.get_json(&self.api, &params, None).await?;
         Ok(parse_search(&json))
     }
 
@@ -412,16 +522,10 @@ impl PlaceService for WikidataClient {
         if !qids.iter().any(|q| is_qid(q)) {
             return Ok(Hierarchy::default());
         }
-        let json: Value = self
-            .http
-            .get(&self.sparql)
-            .header("Accept", "application/sparql-results+json")
-            .query(&[("query", hierarchy_query(qids).as_str()), ("format", "json")])
-            .send()
-            .await
-            .map_err(connect_error)?
-            .error_for_status()?
-            .json()
+        let query = hierarchy_query(qids);
+        let params = [("query", query.as_str()), ("format", "json")];
+        let json = self
+            .get_json(&self.sparql, &params, Some("application/sparql-results+json"))
             .await?;
         Ok(parse_hierarchy(&json))
     }
@@ -572,5 +676,25 @@ mod tests {
         let q = hierarchy_query(&["Q1".to_string(), "Q2 } DROP".to_string()]);
         assert!(q.contains("VALUES ?place { wd:Q1 }"));
         assert!(!q.contains("DROP"));
+    }
+
+    #[test]
+    fn the_user_agent_has_the_contact() {
+        assert_eq!(
+            user_agent(Some(" teacher@school.example ")),
+            "kgrag-demo/0.2 (teacher@school.example; teaching demo) reqwest/0.13"
+        );
+        assert!(user_agent(None).contains("no contact set"));
+        assert!(user_agent(Some("")).contains("no contact set"));
+        // A line break cannot break the header.
+        assert!(!user_agent(Some("a\r\nX-Bad: 1")).contains('\n'));
+    }
+
+    #[test]
+    fn we_read_the_retry_after_header() {
+        assert_eq!(retry_after(Some("5")), Duration::from_secs(5));
+        assert_eq!(retry_after(Some("0")), Duration::from_secs(1));
+        assert_eq!(retry_after(None), DEFAULT_PAUSE);
+        assert_eq!(retry_after(Some("Wed, 21 Oct 2026 07:28:00 GMT")), DEFAULT_PAUSE);
     }
 }

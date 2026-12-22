@@ -233,17 +233,26 @@ pub fn students(lang: Lang, list: &[Person]) -> String {
 }
 
 /// The page of one student, with the family.
-pub fn student(lang: Lang, student: &Person, relatives: &[Relative]) -> String {
+/// The page of a person: a student or a relative.
+/// Each relative has a link to its own page. There you can add its family,
+/// for example the father of the father.
+pub fn person(lang: Lang, person: &Person, relatives: &[Relative]) -> String {
     let t = |s: &'static str| tr(lang, s);
-    let back = &student.id;
+    let back = &person.id;
     let mut rows = String::new();
     for r in relatives {
         let p = &r.person;
+        let student_mark = if p.is_student {
+            format!(r#" <span class="muted">({})</span>"#, t("student"))
+        } else {
+            String::new()
+        };
         rows += &format!(
-            r#"<tr><td>{relation}</td>
+            r#"<tr><td><a href="/people/{id}" title="{open_title}">{relation}</a>{student_mark}</td>
 <td><form class="inline" method="post" action="/people/{id}/name"><input type="hidden" name="back" value="{back}">
 <input name="name" value="{name}" placeholder="{no_name}" size="10"> <button class="plain">{save}</button></form></td>
 <td>{place} <a href="/people/{id}/birthplace?back={back}">{change}</a></td>
+<td><a href="/people/{id}">{family_of}</a></td>
 <td><form class="inline" method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm}')">
 <input type="hidden" name="back" value="{back}"><button class="danger">{remove}</button></form></td></tr>"#,
             relation = esc(&r.relation.label_in(lang)),
@@ -253,13 +262,15 @@ pub fn student(lang: Lang, student: &Person, relatives: &[Relative]) -> String {
             no_name = t("(no name)"),
             save = t("Save"),
             change = t("change"),
+            open_title = t("Open the page of this person"),
+            family_of = t("Family of this person"),
             confirm = t("Remove this person?"),
             remove = t("Remove"),
         );
     }
     if relatives.is_empty() {
         rows = format!(
-            r#"<tr><td colspan="4" class="muted">{}</td></tr>"#,
+            r#"<tr><td colspan="5" class="muted">{}</td></tr>"#,
             t("No family data. This is fine.")
         );
     }
@@ -271,31 +282,67 @@ pub fn student(lang: Lang, student: &Person, relatives: &[Relative]) -> String {
             esc(&relation.label_in(lang))
         );
     }
-    let name = esc(&student.display_name());
+    let name = esc(&person.display_name());
+    let (base, title_note, intro, remove_card) = if person.is_student {
+        (
+            "students",
+            String::new(),
+            String::new(),
+            format!(
+                r#"<div class="card"><h2>{remove}</h2>
+<form method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm_all}')">
+<input type="hidden" name="back" value=""><button class="danger">{remove_all}</button></form></div>"#,
+                id = person.id,
+                remove = t("Remove"),
+                confirm_all = t("Remove the student and all the family data?"),
+                remove_all = t("Remove this student and all the family data"),
+            ),
+        )
+    } else {
+        // After we remove a relative, we go to the page of the first relative.
+        let next = relatives.first().map(|r| r.person.id.as_str()).unwrap_or("");
+        (
+            "people",
+            format!(r#" <span class="muted">({})</span>"#, t("relative")),
+            format!(
+                r#"<p class="muted">{}</p>"#,
+                t("This person is a relative. The relations below are from the point of view of this person.")
+            ),
+            format!(
+                r#"<div class="card"><h2>{remove}</h2>
+<form method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm}')">
+<input type="hidden" name="back" value="{next}"><button class="danger">{remove_one}</button></form></div>"#,
+                id = person.id,
+                remove = t("Remove"),
+                confirm = t("Remove this person?"),
+                remove_one = t("Remove this person"),
+            ),
+        )
+    };
     page(
         lang,
-        &student.display_name(),
+        &person.display_name(),
         &format!(
             r#"<p><a href="/students">&larr; {all}</a></p>
-<h1>{name}</h1>
+<h1>{name}{title_note}</h1>
+{intro}
 <p><a href="/students/{id}/graph">{see_graph}</a></p>
 <div class="card"><p>{birth}: {place} <a href="/people/{id}/birthplace?back={id}">{change}</a></p>
 <form class="row" method="post" action="/people/{id}/name"><input type="hidden" name="back" value="{id}">
 <label>{first} <input name="name" value="{name}" size="12"></label><button class="plain">{save}</button></form></div>
 <div class="card"><h2>{family}</h2>
 <p class="muted">{voluntary}</p>
-<div class="scroll"><table><tr><th>{relation}</th><th>{first}</th><th>{birth}</th><th></th></tr>{rows}</table></div></div>
+<div class="scroll"><table><tr><th>{relation}</th><th>{first}</th><th>{birth}</th><th></th><th></th></tr>{rows}</table></div>
+<p class="muted">{navigate}</p></div>
 <div class="card"><h2>{add_relative}</h2>
-<form class="row" method="post" action="/students/{id}/relatives">
+<form class="row" method="post" action="/{base}/{id}/relatives">
 <select name="relation">{options}</select>
 <input name="name" placeholder="{first_optional}">
 <button>{add}</button></form>
 <p class="muted">{side_note}</p></div>
-<div class="card"><h2>{remove}</h2>
-<form method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm_all}')">
-<input type="hidden" name="back" value=""><button class="danger">{remove_all}</button></form></div>"#,
-            id = student.id,
-            place = birth_place_text(lang, student),
+{remove_card}"#,
+            id = person.id,
+            place = birth_place_text(lang, person),
             all = t("All students"),
             see_graph = t("See the family graph (rudof)"),
             birth = t("Birth place"),
@@ -305,15 +352,15 @@ pub fn student(lang: Lang, student: &Person, relatives: &[Relative]) -> String {
             family = t("Family"),
             voluntary = t("All family data is voluntary. Add only what the student wants to share."),
             relation = t("Relation"),
+            navigate = t(
+                "Click a relation to open the page of that person. There you can add its family, for example the father of the father."
+            ),
             add_relative = t("Add a relative"),
             first_optional = t("First name (optional)"),
             add = t("Add"),
             side_note = t(
                 "If you add a grandparent, uncle or aunt, we also add the parent on that side. The parent can have no name."
             ),
-            remove = t("Remove"),
-            confirm_all = t("Remove the student and all the family data?"),
-            remove_all = t("Remove this student and all the family data"),
         ),
     )
 }
@@ -368,7 +415,7 @@ pub fn neighbourhood(
         lang,
         &trf(lang, "Graph of {name}", &[("name", &student.display_name())]),
         &format!(
-            r#"<p><a href="/students/{id}">&larr; {back}</a></p>
+            r#"<p><a href="/people/{id}">&larr; {back}</a></p>
 <h1>{title}</h1>
 <div class="card">
 <form method="get" action="/students/{id}/graph">
@@ -489,7 +536,7 @@ pub fn birth_place(
         lang,
         t("Birth place"),
         &format!(
-            r#"<p><a href="/students/{back}">&larr; {back_l}</a></p>
+            r#"<p><a href="/people/{back}">&larr; {back_l}</a></p>
 <h1>{title}</h1>
 <div class="card"><form class="row" method="get" action="/people/{id}/birthplace">
 <input type="hidden" name="back" value="{back}">
@@ -500,7 +547,7 @@ pub fn birth_place(
 {results}</div>
 <script>
 (function () {{
-  var input = document.getElementById('placeInput'), list = document.getElementById('suggest'), timer = null, last = '';
+  var input = document.getElementById('placeInput'), list = document.getElementById('suggest'), timer = null, last = '', seen = {{}};
   function show(items) {{
     list.innerHTML = '';
     items.forEach(function (c) {{
@@ -517,13 +564,16 @@ pub fn birth_place(
     clearTimeout(timer);
     var text = input.value.trim();
     if (text.length < 2) {{ show([]); return; }}
+    // Wait until the user stops typing. Do not ask Wikidata twice for the same text.
     timer = setTimeout(function () {{
       last = text;
+      var key = text.toLowerCase();
+      if (seen[key]) {{ show(seen[key]); return; }}
       fetch('/places/suggest?lang={code}&q=' + encodeURIComponent(text))
         .then(function (r) {{ return r.ok ? r.json() : []; }})
-        .then(function (items) {{ if (text === last) {{ show(items); }} }})
+        .then(function (items) {{ seen[key] = items; if (text === last) {{ show(items); }} }})
         .catch(function () {{ show([]); }});
-    }}, 300);
+    }}, 500);
   }});
 }})();
 </script>
