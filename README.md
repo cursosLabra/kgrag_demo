@@ -142,24 +142,47 @@ Rules:
 - The chat also knows these links. The facts text has the part "OTHER FAMILY LINKS".
 - If you remove a relative, the demo also removes relatives that have no more links.
 
+## A relative that is already in the graph
+
+Two students can have the same father, or a student can be the sibling of another student.
+On the page of a person, "Add a relative" has a second list:
+- **A new person** (the default): the graph adds a new person with the name in the text box.
+- **A person of the graph**: the list shows each person with the relations to the students,
+  for example "Juan: father of Ana". The graph adds only the link. It does not add a new person.
+
+For example, add Juan as the father of Luis. The family rules then infer that Ana and Luis are siblings.
+
+The graph checks the link. It changes nothing, and shows an error, if:
+- the person has another gender than the relation (for example, a woman as a father);
+- the person already has another father or mother;
+- the link makes a person an ancestor of itself (for example, Ana as the father of her father).
+
 ## The same person two times: merge
 
 Sometimes one person is in the graph two times.
-For example, Ana and Luis are siblings. A teacher adds the father of Ana and the father of Luis.
-Now the graph has two fathers, but they are the same person.
+For example, a teacher adds the father of Ana and the father of Luis as two new persons,
+but they are the same man. Then merge the two entries.
 
-To fix this, open the page of one of the two persons. The card "Same person" lists the other
-persons of the graph, with their relations to the students, for example "Juan: father of Ana".
-Choose the other entry and click "Merge".
+1. Open the page of the person that stays, for example the father of Ana.
+   (On a student page, the card merges the student, not a parent. The page shows a warning.)
+2. In the card "Same person", choose the other entry, for example "(no name): father of Luis".
+3. Click "See what changes". The preview page shows, with no change to the graph:
+   - the persons that become one;
+   - the values that go away (a name, a gender or a birth place that is different);
+   - the stored facts that go away, and the new stored facts;
+   - the new inferred relations, for example `Ana kg:hasSibling Luis`, and the inferred relations that go away;
+   - a warning if the merge joins two students.
+4. Click "Confirm the merge", or "Cancel".
 
 What the merge does:
 - All the links of the other entry go to this person. For example, Luis now has the father Juan.
 - A value that this person does not have (name, gender, birth place) comes from the other entry.
-  If both have a different value, this person keeps its value. The result page lists the other value.
+  If both have a different value, this person keeps its value.
 - A person has only one father and one mother. If the merged person now has two mothers,
   these two mothers are also the same person. The graph merges them too, and so on.
+  Thus a merge of two students also merges their parents and grandparents.
+  This is correct only if the two students are really the same person. Check the preview.
 - The family rules run again. A rule infers that two persons with the same parent are siblings.
-  Thus Ana and Luis are now siblings, and they have the same grandparents, uncles and aunts.
 
 The graph refuses the merge, and changes nothing, if:
 - the two persons have different genders;
@@ -167,6 +190,7 @@ The graph refuses the merge, and changes nothing, if:
   (declared or inferred links);
 - after the merge, a person is an ancestor of itself.
 
+The preview runs the merge on a copy of the graph. Thus it shows exactly what the merge does.
 A merge cannot be undone. Make a copy of `data/graph.ttl` first.
 
 ## Birth places and Wikidata

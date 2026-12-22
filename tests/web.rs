@@ -353,6 +353,39 @@ async fn the_examples_are_only_in_the_language_of_the_page() {
 }
 
 #[tokio::test]
+async fn a_relative_can_be_a_person_of_the_graph() {
+    use kgrag_demo::relation::{Gender, Kind, Relation};
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    let luis = state.graph.add_student("Luis").unwrap();
+    let juan = state
+        .graph
+        .add_relative(&ana, Relation::new(Kind::Parent, Gender::Male), Some("Juan"))
+        .unwrap();
+    let (_, page) = get(&router, &format!("/students/{luis}")).await;
+    assert!(page.contains(r#"<option value="">A new person</option>"#), "{page}");
+    assert!(page.contains(&format!(r#"<option value="{juan}">Juan: father of Ana</option>"#)));
+    let (status, _) = post_body(
+        &router,
+        &format!("/students/{luis}/relatives"),
+        &format!("relation=father&existing={juan}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let fathers: Vec<String> = state
+        .graph
+        .relatives(&luis)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.relation.kind == Kind::Parent)
+        .map(|r| r.person.id)
+        .collect();
+    assert_eq!(fathers, [juan]);
+    // On a student page, the merge card warns that it merges the student.
+    assert!(page.contains("This card merges the student Luis."));
+}
+
+#[tokio::test]
 async fn two_entries_of_the_same_person_can_merge() {
     use kgrag_demo::relation::{Gender, Kind, Relation};
     let (state, router) = app(&[]);
@@ -370,6 +403,12 @@ async fn two_entries_of_the_same_person_can_merge() {
         )),
         "{page}"
     );
+    // The button opens a preview. The graph does not change.
+    let (status, preview) = get(&router, &format!("/people/{juan}/merge?other={other}")).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(preview.contains("Nothing changed yet."), "{preview}");
+    assert!(preview.contains("Confirm the merge"));
+    assert!(state.graph.person(&other).is_some());
     let (status, html) = post_body(&router, &format!("/people/{juan}/merge"), &format!("other={other}")).await;
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(

@@ -95,7 +95,7 @@ pub fn router(state: AppState) -> Router {
         .route("/students/{id}/graph.html", get(neighbourhood_diagram))
         .route("/people/{id}/name", post(set_name))
         .route("/people/{id}/delete", post(delete_person))
-        .route("/people/{id}/merge", post(merge_person))
+        .route("/people/{id}/merge", get(merge_preview).post(merge_person))
         .route("/people/{id}/birthplace", get(birth_place_page).post(set_birth_place))
         .route("/people/{id}/birthplace/clear", post(clear_birth_place))
         .route("/chat", get(chat_page).post(ask))
@@ -313,6 +313,9 @@ struct RelativeForm {
     relation: String,
     #[serde(default)]
     name: String,
+    /// A person that is already in the graph. Empty for a new person.
+    #[serde(default)]
+    existing: String,
 }
 
 async fn add_relative(
@@ -322,7 +325,11 @@ async fn add_relative(
 ) -> WebResult<Redirect> {
     let relation = Relation::from_key(&form.relation)
         .ok_or_else(|| WebError::with_values("Unknown relation '{relation}'.", &[("relation", &form.relation)]))?;
-    app.graph.add_relative(&id, relation, Some(&form.name))?;
+    if form.existing.is_empty() {
+        app.graph.add_relative(&id, relation, Some(&form.name))?;
+    } else {
+        app.graph.link_relative(&id, relation, &form.existing)?;
+    }
     Ok(back_to(&app, &id))
 }
 
@@ -368,6 +375,19 @@ async fn delete_person(
 #[derive(Deserialize)]
 struct MergeForm {
     other: String,
+}
+
+/// Show what a merge will change. Nothing changes yet.
+async fn merge_preview(
+    State(app): State<AppState>,
+    lang: Lang,
+    Path(id): Path<String>,
+    Query(form): Query<MergeForm>,
+) -> WebResult<Html<String>> {
+    let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
+    let other = app.graph.person(&form.other).ok_or_else(|| not_found(&form.other))?;
+    let preview = app.graph.preview_merge(&id, &form.other)?;
+    Ok(Html(html::merge_preview(lang, &person, &other, &preview)))
 }
 
 /// Two entries of the graph are the same person. The page person stays.

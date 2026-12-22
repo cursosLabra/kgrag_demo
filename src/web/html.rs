@@ -3,7 +3,7 @@
 
 use crate::chat::{Mode, Turn};
 use crate::debug::{self, ApiCall, ApiResult};
-use crate::graph::{MergeReport, Person, PersonWithRoles, Relative, Stats, Table};
+use crate::graph::{MergePreview, MergeReport, Person, PersonWithRoles, Relative, Stats, Table};
 use crate::grounding::{self, GroundCheck};
 use crate::i18n::{Lang, tr, tr_dynamic, trf};
 use crate::llm::LlmConfig;
@@ -288,19 +288,120 @@ fn same_person_card(lang: Lang, person: &Person, people: &[PersonWithRoles]) -> 
             t("No other person can be the same person.")
         )
     } else {
+        // No person is chosen at the start. The button shows a preview first. It does not merge.
         format!(
-            r#"<form class="row" method="post" action="/people/{id}/merge" onsubmit="return confirm('{confirm}')">
-<select name="other">{options}</select><button>{merge}</button></form>"#,
+            r#"<form class="row" method="get" action="/people/{id}/merge">
+<select name="other" required><option value="">{choose}</option>{options}</select><button>{preview}</button></form>"#,
             id = person.id,
-            confirm = t("Merge the two persons? You cannot undo this."),
-            merge = t("Merge"),
+            choose = t("Choose a person"),
+            preview = t("See what changes"),
         )
     };
+    let warning = if person.is_student {
+        format!(
+            r#"<p><strong>{}</strong></p>"#,
+            esc(&trf(
+                lang,
+                "This card merges the student {name}. To join two parents, open the page of one parent.",
+                &[("name", &person.display_name())]
+            ))
+        )
+    } else {
+        String::new()
+    };
     format!(
-        r#"<div class="card"><h2>{title}</h2><p class="muted">{help}</p>{form}</div>"#,
+        r#"<div class="card"><h2>{title}</h2><p class="muted">{help}</p>{warning}{form}</div>"#,
         title = t("Same person"),
         help = t(
             "Is this person also in the graph a second time? For example, two students have the same father. Choose the other entry and merge. This person keeps its values. The other entry adds the values that this person does not have, and all its family links."
+        ),
+    )
+}
+
+/// The page before a merge: what will change. The user confirms or cancels.
+pub fn merge_preview(lang: Lang, person: &Person, other: &Person, preview: &MergePreview) -> String {
+    let t = |s: &'static str| tr(lang, s);
+    let list = |items: &[String]| -> String {
+        if items.is_empty() {
+            format!(r#"<p class="muted">{}</p>"#, t("Nothing."))
+        } else {
+            let li: String = items
+                .iter()
+                .map(|i| format!("<li><code>{}</code></li>", esc(i)))
+                .collect();
+            format!("<ul>{li}</ul>")
+        }
+    };
+    let merges: Vec<String> = preview
+        .report
+        .merged
+        .iter()
+        .map(|(keep, removed)| {
+            trf(
+                lang,
+                "{removed} is now the same node as {kept}.",
+                &[
+                    ("removed", &format!("person:{removed}")),
+                    ("kept", &format!("person:{keep}")),
+                ],
+            )
+        })
+        .collect();
+    let dropped: Vec<String> = preview
+        .report
+        .dropped
+        .iter()
+        .map(|(id, property, value)| format!("person:{id} kg:{property} {value}"))
+        .collect();
+    let warning = if preview.students.len() >= 2 {
+        format!(
+            r#"<p class="error"><strong>{}</strong></p>"#,
+            esc(&trf(
+                lang,
+                "Warning: this merge joins the students {names} into one student. Their families also merge. Is this what you want?",
+                &[("names", &preview.students.join(", "))]
+            ))
+        )
+    } else {
+        String::new()
+    };
+    page(
+        lang,
+        t("Same person"),
+        &format!(
+            r#"<h1>{title}</h1>
+<p>{question}</p>
+{warning}
+<div class="card"><h2>{merges_t}</h2>{merges}</div>
+<div class="card"><h2>{dropped_t}</h2>{dropped}</div>
+<div class="card"><h2>{removed_t}</h2>{removed}</div>
+<div class="card"><h2>{added_t}</h2>{added}</div>
+<div class="card"><h2>{inferred_t}</h2>{inferred}</div>
+<div class="card"><h2>{lost_t}</h2>{lost}</div>
+<form class="row" method="post" action="/people/{id}/merge"><input type="hidden" name="other" value="{other}">
+<button>{confirm}</button> <a href="/people/{id}">{cancel}</a></form>"#,
+            title = t("Same person"),
+            question = esc(&trf(
+                lang,
+                "Merge {other} into {person}? Nothing changed yet. Check the changes below.",
+                &[("other", &other.display_name()), ("person", &person.display_name())]
+            )),
+            merges_t = t("The persons that become one"),
+            merges = list(&merges),
+            dropped_t = t("The values that go away"),
+            dropped = list(&dropped),
+            removed_t = t("The stored facts that go away"),
+            removed = list(&preview.removed),
+            added_t = t("The new stored facts"),
+            added = list(&preview.added),
+            inferred_t = t("The new inferred relations"),
+            inferred = list(&preview.new_inferred),
+            lost_t = t("The inferred relations that go away"),
+            lost = list(&preview.lost_inferred),
+            id = person.id,
+            other = other.id,
+            confirm = t("Confirm the merge"),
+            cancel = t("Cancel"),
         ),
     )
 }
@@ -482,8 +583,10 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[Per
 <div class="card"><h2>{add_relative}</h2>
 <form class="row" method="post" action="/{base}/{id}/relatives">
 <select name="relation">{options}</select>
+<select name="existing" onchange="this.form.name.disabled = this.value !== ''"><option value="">{new_person}</option>{existing}</select>
 <input name="name" placeholder="{first_optional}">
 <button>{add}</button></form>
+<p class="muted">{existing_note}</p>
 <p class="muted">{side_note}</p></div>
 {same_card}
 {remove_card}"#,
@@ -503,6 +606,19 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[Per
                 "Click a relation to open the page of that person. There you can add its family, for example the father of the father."
             ),
             add_relative = t("Add a relative"),
+            new_person = t("A new person"),
+            existing = people
+                .iter()
+                .filter(|(p, _)| p.id != person.id)
+                .map(|(p, roles)| format!(
+                    r#"<option value="{}">{}</option>"#,
+                    p.id,
+                    esc(&person_with_roles(lang, p, roles))
+                ))
+                .collect::<String>(),
+            existing_note = t(
+                "Is the relative already in the graph? For example, the father of another student. Choose this person in the list. Then the graph does not have the same person two times."
+            ),
             first_optional = t("First name (optional)"),
             add = t("Add"),
             side_note = t(

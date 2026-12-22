@@ -98,6 +98,23 @@ pub struct MergeReport {
     pub dropped: Vec<(String, String, String)>,
 }
 
+/// What a merge will do, before we do it. We run the merge on a copy of the graph.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MergePreview {
+    /// The merges and the dropped values, as `merge_persons` reports them.
+    pub report: MergeReport,
+    /// The stored facts that go away, as short text.
+    pub removed: Vec<String>,
+    /// The new stored facts, as short text.
+    pub added: Vec<String>,
+    /// The new inferred family links, as short text. For example: Ana kg:hasSibling Luis.
+    pub new_inferred: Vec<String>,
+    /// The inferred family links that go away.
+    pub lost_inferred: Vec<String>,
+    /// The names of the students that the merge joins. Two students are rarely the same person.
+    pub students: Vec<String>,
+}
+
 /// The result of a SPARQL query, as a simple table of text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
@@ -512,6 +529,79 @@ impl FamilyGraph {
         Ok(person_id(relative.as_str()).unwrap_or_default().to_string())
     }
 
+    /// Add a person that is already in the graph as a relative of another person.
+    /// For example, the father of Luis is the same man as the father of Ana.
+    /// This is better than a new person and a merge later.
+    pub fn link_relative(&self, id: &str, relation: Relation, existing: &str) -> Result<()> {
+        let person = self.person_node_checked(id)?;
+        let relative = self.person_node_checked(existing)?;
+        if id == existing {
+            return Err(Error::new("A person cannot be a relative of itself."));
+        }
+        let name = |n: &NamedNode| self.read_person(n).map(|p| p.display_name()).unwrap_or_default();
+        // The gender of the relation must match the gender of the person.
+        // If the person has no gender, the relation gives it.
+        let mut new_gender = None;
+        if let Some(gender) = relation.gender {
+            match self.text(&relative, &kg("gender"), None) {
+                Some(g) if g != gender.as_str() => {
+                    return Err(Error::new(format!(
+                        "{} has another gender. Choose another relation or another person.",
+                        name(&relative)
+                    )));
+                }
+                Some(_) => {}
+                None => new_gender = Some(gender),
+            }
+        }
+        let has_parent = kg("hasParent");
+        self.with_undo(|| {
+            if let Some(gender) = new_gender {
+                self.add(&relative, &kg("gender"), Literal::new_simple_literal(gender.as_str()))?;
+            }
+            match relation.kind {
+                Kind::Parent => {
+                    let parents = self.linked_persons(&person, &has_parent);
+                    if parents.contains(&relative) {
+                        return Ok(());
+                    }
+                    let gender = self.text(&relative, &kg("gender"), None);
+                    if let Some(same) = parents
+                        .iter()
+                        .find(|p| gender.is_some() && self.text(p, &kg("gender"), None) == gender)
+                    {
+                        return Err(Error::new(format!(
+                            "{} already has this parent: {}. If they are the same person, merge them on the page of {}.",
+                            name(&person),
+                            name(same),
+                            name(same)
+                        )));
+                    }
+                    if parents.len() >= 2 {
+                        return Err(Error::new("This person already has two parents."));
+                    }
+                    self.add(&person, &has_parent, relative.clone())
+                }
+                Kind::Child => self.add(&relative, &has_parent, person.clone()),
+                Kind::Sibling => self.link_siblings(&person, &relative),
+                Kind::Grandparent(side) => {
+                    let parent = self.parent_on_side(&person, side)?;
+                    if parent == relative {
+                        return Err(Error::new("A parent cannot also be a grandparent of the same person."));
+                    }
+                    self.add(&parent, &has_parent, relative.clone())
+                }
+                Kind::ParentSibling(side) => {
+                    let parent = self.parent_on_side(&person, side)?;
+                    if parent == relative {
+                        return Err(Error::new("A parent cannot also be an uncle or an aunt of the same person."));
+                    }
+                    self.link_siblings(&parent, &relative)
+                }
+            }
+        })
+    }
+
     /// Store one sibling link, from `a` to `b`.
     /// A rule in `rules/family.srl` infers the link from `b` to `a`.
     fn link_siblings(&self, a: &NamedNode, b: &NamedNode) -> Result<()> {
@@ -738,30 +828,121 @@ impl FamilyGraph {
     /// them (for example, siblings or a parent and a child). Then they are different persons.
     /// If the merge makes a person an ancestor of itself, we undo it.
     pub fn merge_persons(&self, keep: &str, other: &str) -> Result<MergeReport> {
+        self.with_undo(|| {
+            let mut report = MergeReport {
+                kept: keep.to_string(),
+                ..MergeReport::default()
+            };
+            self.merge_all(keep, other, &mut report)?;
+            Ok(report)
+        })
+    }
+
+    /// Run a change. If it fails, or if a person becomes an ancestor of itself, undo all of it.
+    fn with_undo<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
         let backup = self.to_turtle()?;
-        let mut report = MergeReport {
-            kept: keep.to_string(),
-            ..MergeReport::default()
-        };
-        let result = self.merge_all(keep, other, &mut report);
-        let result = result.and_then(|()| {
+        let result = change().and_then(|value| {
             self.refresh_inferences()?;
             let cycle = self.query("ASK { ?x kg:hasAncestor ?x }")?;
             if cycle.rows.first().and_then(|r| r.first()).map(String::as_str) == Some("true") {
                 return Err(Error::new(
-                    "After this merge, a person is an ancestor of itself. We did not merge.",
+                    "After this change, a person is an ancestor of itself. We did not change the graph.",
                 ));
             }
-            Ok(())
+            Ok(value)
         });
-        if let Err(e) = result {
-            // Undo all the changes.
-            self.store.clear_graph(GraphNameRef::DefaultGraph)?;
-            self.load_turtle(&backup)?;
-            return Err(e);
+        match result {
+            Ok(value) => {
+                self.changed()?;
+                Ok(value)
+            }
+            Err(e) => {
+                self.store.clear_graph(GraphNameRef::DefaultGraph)?;
+                self.load_turtle(&backup)?;
+                Err(e)
+            }
         }
-        self.changed()?;
-        Ok(report)
+    }
+
+    /// A copy of the graph, only in memory. Changes to the copy do not change this graph.
+    pub fn copy(&self) -> Result<FamilyGraph> {
+        let copy = FamilyGraph::in_memory()?;
+        copy.load_turtle(&self.to_turtle()?)?;
+        Ok(copy)
+    }
+
+    /// Show what `merge_persons` will do, with no change to the graph.
+    pub fn preview_merge(&self, keep: &str, other: &str) -> Result<MergePreview> {
+        let copy = self.copy()?;
+        let declared_before = self.declared_triples();
+        let inferred_before = self.inferred_triples();
+        let report = copy.merge_persons(keep, other)?;
+        let declared_after = copy.declared_triples();
+        let inferred_after = copy.inferred_triples();
+        // The names come from this graph: it still has the removed persons.
+        let text = |t: &(String, String, String)| self.triple_text(t);
+        let mut removed: Vec<String> = declared_before.difference(&declared_after).map(text).collect();
+        let mut added: Vec<String> = declared_after.difference(&declared_before).map(text).collect();
+        let mut new_inferred: Vec<String> = inferred_after
+            .difference(&inferred_before)
+            .filter(|(s, _, o)| s.starts_with(PERSON) && o.starts_with(PERSON))
+            .map(text)
+            .collect();
+        let mut lost_inferred: Vec<String> = inferred_before
+            .difference(&inferred_after)
+            .filter(|(s, _, o)| s.starts_with(PERSON) && o.starts_with(PERSON))
+            .map(text)
+            .collect();
+        removed.sort();
+        added.sort();
+        new_inferred.sort();
+        lost_inferred.sort();
+        let students = report
+            .merged
+            .iter()
+            .flat_map(|(a, b)| [a, b])
+            .filter_map(|id| self.person(id))
+            .filter(|p| p.is_student)
+            .map(|p| p.display_name())
+            .collect();
+        Ok(MergePreview {
+            report,
+            removed,
+            added,
+            new_inferred,
+            lost_inferred,
+            students,
+        })
+    }
+
+    /// The stored facts with full IRIs: (subject, predicate, object). Literals are in quotes.
+    fn declared_triples(&self) -> std::collections::HashSet<(String, String, String)> {
+        self.store
+            .quads_for_pattern(None, None, None, Some(GraphNameRef::DefaultGraph))
+            .filter_map(|q| q.ok())
+            .filter_map(|q| match q.subject {
+                NamedOrBlankNode::NamedNode(s) => {
+                    let o = match &q.object {
+                        Term::NamedNode(n) => n.as_str().to_string(),
+                        other => other.to_string(),
+                    };
+                    Some((s.into_string(), q.predicate.into_string(), o))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A triple as short text. A person has the name and the identifier: Ana (person:p1).
+    fn triple_text(&self, (s, p, o): &(String, String, String)) -> String {
+        let node = |iri: &str| -> String {
+            match person_id(iri).and_then(|id| self.person(id)) {
+                Some(person) => format!("{} (person:{})", person.display_name(), person.id),
+                None if iri.starts_with('"') => iri.to_string(),
+                None => shorten(iri),
+            }
+        };
+        format!("{} {} {}", node(s), shorten(p), node(o))
     }
 
     /// Merge two persons, then the parents with the same gender, as long as there are such pairs.
@@ -1241,6 +1422,108 @@ mod tests {
         let rosa = g.add_relative(&juan, mother(), Some("Rosa")).unwrap();
         let rosi = g.add_relative(&other, mother(), Some("Rosi")).unwrap();
         (g, [ana, luis, juan, other, rosa, rosi])
+    }
+
+    #[test]
+    fn the_preview_shows_the_changes_and_changes_nothing() {
+        let (g, [ana, luis, juan, other, ..]) = two_families();
+        let before = g.to_turtle().unwrap();
+        let preview = g.preview_merge(&juan, &other).unwrap();
+        assert_eq!(g.to_turtle().unwrap(), before);
+        assert_eq!(preview.report.merged.len(), 2);
+        assert!(preview.students.is_empty());
+        let luis_text = format!("Luis (person:{luis}) kg:hasParent");
+        assert!(
+            preview
+                .removed
+                .contains(&format!("{luis_text} (no name) (person:{other})")),
+            "{:#?}",
+            preview.removed
+        );
+        assert!(
+            preview.added.contains(&format!("{luis_text} Juan (person:{juan})")),
+            "{:#?}",
+            preview.added
+        );
+        assert!(
+            preview.removed.iter().any(|f| f.contains("kg:name \"Rosi\"")),
+            "{:#?}",
+            preview.removed
+        );
+        assert!(
+            preview
+                .new_inferred
+                .contains(&format!("Ana (person:{ana}) kg:hasSibling Luis (person:{luis})")),
+            "{:#?}",
+            preview.new_inferred
+        );
+    }
+
+    #[test]
+    fn a_merge_of_two_students_shows_a_warning() {
+        // This was the error: the merge joined two students and then their families.
+        let (g, [ana, luis, ..]) = two_families();
+        let preview = g.preview_merge(&ana, &luis).unwrap();
+        assert_eq!(preview.students, ["Ana", "Luis"]);
+        assert_eq!(preview.report.merged.len(), 3);
+        assert!(g.person(&luis).is_some());
+        assert!(
+            preview
+                .lost_inferred
+                .iter()
+                .any(|f| f.starts_with("Luis (person:") && f.contains("kg:hasGrandmother Rosi")),
+            "{:#?}",
+            preview.lost_inferred
+        );
+    }
+
+    #[test]
+    fn an_existing_person_can_be_a_relative() {
+        let g = FamilyGraph::in_memory().unwrap();
+        let ana = g.add_student("Ana").unwrap();
+        let luis = g.add_student("Luis").unwrap();
+        let juan = g.add_relative(&ana, father(), Some("Juan")).unwrap();
+        g.link_relative(&luis, father(), &juan).unwrap();
+        assert!(ask(
+            &g,
+            "ASK { ?a kg:name 'Ana' ; kg:hasSibling ?b . ?b kg:name 'Luis' }"
+        ));
+        // The same link again changes nothing.
+        g.link_relative(&luis, father(), &juan).unwrap();
+        // Another father, another gender, or a cycle: an error, and no change.
+        let pepe = g
+            .add_relative(&ana, Relation::new(Kind::Sibling, Gender::Male), Some("Pepe"))
+            .unwrap();
+        assert!(
+            g.link_relative(&luis, father(), &pepe)
+                .unwrap_err()
+                .0
+                .contains("already has this parent")
+        );
+        assert!(
+            g.link_relative(&luis, mother(), &juan)
+                .unwrap_err()
+                .0
+                .contains("another gender")
+        );
+        let before = g.to_turtle().unwrap();
+        let e = g.link_relative(&juan, father(), &ana).unwrap_err();
+        assert!(e.0.contains("ancestor of itself"), "{}", e.0);
+        assert_eq!(g.to_turtle().unwrap(), before, "Ana must not get a gender");
+        assert!(g.link_relative(&ana, father(), &ana).is_err());
+        // A grandmother that is already in the graph.
+        let rosa = g.add_relative(&juan, mother(), Some("Rosa")).unwrap();
+        let eva = g.add_student("Eva").unwrap();
+        g.link_relative(
+            &eva,
+            Relation::new(Kind::Grandparent(Side::Mother), Gender::Female),
+            &rosa,
+        )
+        .unwrap();
+        assert!(ask(
+            &g,
+            "ASK { ?e kg:name 'Eva' ; kg:hasGrandmother ?r . ?r kg:name 'Rosa' }"
+        ));
     }
 
     #[test]
