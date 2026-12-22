@@ -36,6 +36,21 @@ This is the SPARQL method. It shows well how an LLM and a Knowledge Graph work t
 But a small LLM often writes a wrong query. Then the answer is wrong.
 The default method is now the **graph-first method** (see below).
 
+### The methods of the chat
+
+The list "Method" on the chat page and on the compare page has short names.
+Point to a name to see its help, or read the help line under the list.
+
+| Name in the list    | What it does                                                                 | LLM calls |
+|---------------------|------------------------------------------------------------------------------|-----------|
+| Graph first         | The code finds the answer with fixed queries. The LLM only reads unclear questions. | 0 or 1 |
+| LLM writes SPARQL   | The LLM writes SPARQL for the class graph. The code adds facts from Wikidata. | 2        |
+| Wikidata SPARQL     | The code links the names to Wikidata. The LLM writes a Wikidata query.        | 2 or more |
+| Vector RAG          | A vector search finds texts made from the graph. The LLM answers with them.   | 1         |
+| All facts as text   | The LLM gets all the class facts as text.                                     | 1         |
+
+Under each answer, a line tells the method and the LLM that wrote it.
+
 The chat page shows each step.
 Open "How I found this" below an answer.
 Open "Time" below an answer to see where the time goes.
@@ -824,7 +839,7 @@ Each slot uses more memory.
 
 ### 2. Use the fast method
 
-On the chat page, set "Method" to **Fast: all facts as text (1 LLM call)**.
+On the chat page, set "Method" to **All facts as text**.
 
 - The LLM gets all the class facts as text, and writes the answer in one call.
 - There is no SPARQL query and no Wikidata call.

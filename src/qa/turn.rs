@@ -42,15 +42,34 @@ impl Mode {
         }
     }
 
-    /// The name for people.
+    /// The short name for the method lists.
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Graph => "Graph first: the code finds the answer in the graph and Wikidata (0 or 1 LLM calls)",
-            Mode::Sparql => "Knowledge graph: the LLM writes SPARQL + Wikidata (2 LLM calls)",
-            Mode::Facts => "Fast: all facts as text (1 LLM call)",
-            Mode::Rag => "RAG: a vector search finds texts made from the graph (1 LLM call)",
+            Mode::Graph => "Graph first",
+            Mode::Sparql => "LLM writes SPARQL",
+            Mode::Facts => "All facts as text",
+            Mode::Rag => "Vector RAG",
+            Mode::Wikidata => "Wikidata SPARQL",
+        }
+    }
+
+    /// What the method does, in one or two sentences. The pages show it as help.
+    pub fn help(self) -> &'static str {
+        match self {
+            Mode::Graph => {
+                "The code finds the answer in the graph and in Wikidata with fixed queries. The LLM only reads the question if the code does not understand it. 0 or 1 LLM calls."
+            }
+            Mode::Sparql => {
+                "The LLM writes a SPARQL query for the class graph. The code runs it and adds facts from Wikidata. Then the LLM writes the answer. 2 LLM calls."
+            }
+            Mode::Facts => {
+                "The LLM gets all the facts of the class graph as text and answers. No SPARQL, no Wikidata. 1 LLM call. Fast for a small class."
+            }
+            Mode::Rag => {
+                "A vector search finds the texts made from the graph that are most similar to the question. The LLM answers with them. 1 LLM call."
+            }
             Mode::Wikidata => {
-                "Wikidata SPARQL: the code links the names, the LLM writes a Wikidata query (2 or more LLM calls)"
+                "The code links the names to Wikidata. The LLM writes a query for Wikidata, and the code checks it. 2 or more LLM calls."
             }
         }
     }

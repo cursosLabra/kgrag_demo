@@ -74,6 +74,8 @@ button.danger { background:transparent; color:var(--warn); border:1px solid var(
 form.inline { display:inline; }
 .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .muted { color:var(--muted); font-size:.92em; }
+.help { margin:.25rem 0; font-size:.88em; }
+.help:empty { display:none; }
 .error { color:var(--warn); }
 pre { background:var(--soft); padding:10px; border-radius:6px; overflow-x:auto; font-size:.88em; }
 .q { background:var(--soft); padding:10px 14px; border-radius:10px; margin:12px 0 4px auto; max-width:85%; width:fit-content; }

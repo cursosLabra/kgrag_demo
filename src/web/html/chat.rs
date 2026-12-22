@@ -22,9 +22,7 @@ pub fn chat(lang: Lang, turns: &[Turn], models: &[ModelOption], error: Option<&s
             esc(&turn.question),
             esc(&turn.answer)
         );
-        if models.len() > 1 {
-            body += &format!(r#"<p class="muted">LLM: {}</p>"#, esc(&turn.trace.llm));
-        }
+        body += &format!(r#"<p class="muted">{}</p>"#, esc(&answer_source(lang, turn)));
         body += &grounding(lang, turn);
         body += &times(lang, turn);
         body += &trace(lang, turn);
@@ -59,8 +57,9 @@ pub fn chat(lang: Lang, turns: &[Turn], models: &[ModelOption], error: Option<&s
 <div class="card">
 <form id="ask" method="post" action="/chat">
 <textarea name="question" id="question" rows="2" placeholder="{write}" required></textarea>
-<p class="row">{model_choice}<label>{method} <select name="mode" id="mode">{modes}</select></label>
+<p class="row">{model_choice}<label>{method} {modes}</label>
 <label title="{ground_help}"><input type="checkbox" name="ground" id="ground" value="1"> {ground_l}</label></p>
+<p class="muted help" id="modeHelp"></p><p class="muted help" id="modelHelp"></p>
 <p class="row"><button id="send">{send}</button><span id="wait" class="muted"></span></p></form>
 <div class="examples muted">{examples_l} {examples}</div>
 {model_errors}
@@ -88,6 +87,9 @@ if (model) {{
   try {{ var m = localStorage.getItem('model'); var o = m && model.querySelector('option[value="' + CSS.escape(m) + '"]'); if (o && !o.disabled) {{ model.value = m; }} }} catch (e) {{}}
   model.addEventListener('change', function () {{ try {{ localStorage.setItem('model', model.value); }} catch (e) {{}} }});
 }}
+{help_script}
+bindHelp('mode', 'modeHelp');
+bindHelp('model', 'modelHelp');
 var ground = document.getElementById('ground');
 try {{ ground.checked = localStorage.getItem('ground') === '1'; }} catch (e) {{}}
 ground.addEventListener('change', function () {{ try {{ localStorage.setItem('ground', ground.checked ? '1' : '0'); }} catch (e) {{}} }});
@@ -124,10 +126,8 @@ window.scrollTo(0, document.body.scrollHeight);
             examples_l = t("Examples:"),
             new = t("New conversation"),
             working = t("Working..."),
-            modes = Mode::all()
-                .iter()
-                .map(|m| format!(r#"<option value="{}">{}</option>"#, m.key(), esc(t(m.label()))))
-                .collect::<String>(),
+            modes = mode_select(lang, "mode", "mode", Mode::default()),
+            help_script = HELP_SCRIPT,
         ),
     )
 }
@@ -374,13 +374,54 @@ pub(super) fn grounding(lang: Lang, turn: &Turn) -> String {
 /// One answer for the compare page: the answer, the time and the steps.
 pub fn answer_block(lang: Lang, turn: &Turn) -> String {
     format!(
-        r#"<div class="a">{}</div><p class="muted">{} · LLM: {}</p>{}{}{}"#,
+        r#"<div class="a">{}</div><p class="muted">{} · {}</p>{}{}{}"#,
         esc(&turn.answer),
         trf(lang, "Time: {total}", &[("total", &seconds(turn.trace.total_ms))]),
-        esc(&turn.trace.llm),
+        esc(&answer_source(lang, turn)),
         grounding(lang, turn),
         times(lang, turn),
         trace(lang, turn)
+    )
+}
+
+/// A `<select>` with the methods. Each option has its help as a tooltip and in `data-help`.
+/// The line `help_id` under the list shows the help of the chosen method.
+pub fn mode_select(lang: Lang, id: &str, name: &str, selected: Mode) -> String {
+    let options: String = Mode::all()
+        .iter()
+        .map(|m| {
+            let sel = if *m == selected { " selected" } else { "" };
+            let help = esc(&tr_dynamic(lang, m.help()));
+            format!(
+                r#"<option value="{}"{sel} title="{help}" data-help="{help}">{}</option>"#,
+                m.key(),
+                esc(&tr_dynamic(lang, m.label()))
+            )
+        })
+        .collect();
+    format!(r#"<select id="{id}" name="{name}">{options}</select>"#)
+}
+
+/// The script that shows the help of the chosen option of a list in a line under it.
+const HELP_SCRIPT: &str = r#"
+function bindHelp(selectId, helpId) {
+  var s = document.getElementById(selectId), h = document.getElementById(helpId);
+  if (!s || !h) { return; }
+  var show = function () { var o = s.options[s.selectedIndex]; h.textContent = o ? (o.dataset.help || '') : ''; };
+  s.addEventListener('change', show);
+  show();
+}
+"#;
+
+/// The method and the LLM of an answer, on one line.
+fn answer_source(lang: Lang, turn: &Turn) -> String {
+    trf(
+        lang,
+        "Method: {method} · LLM: {llm}",
+        &[
+            ("method", &tr_dynamic(lang, turn.trace.mode.label())),
+            ("llm", &turn.trace.llm),
+        ],
     )
 }
 
@@ -406,13 +447,22 @@ pub fn model_select(lang: Lang, id: &str, name: &str, models: &[ModelOption], se
         if m.cloud {
             label += &format!(" ({})", tr(lang, "cloud"));
         }
-        let (disabled, title) = match &m.error {
+        let (disabled, help) = match &m.error {
             Some(e) => {
                 label += &format!(" ({})", tr(lang, "not available"));
-                (" disabled", format!(r#" title="{}""#, esc(&tr_dynamic(lang, e))))
+                (" disabled", tr_dynamic(lang, e))
             }
-            None => ("", String::new()),
+            None if m.cloud => (
+                "",
+                tr(lang, "Cloud API: the questions and the class facts go to the Internet.").to_string(),
+            ),
+            None => (
+                "",
+                tr(lang, "Local model: the class data stays on this computer.").to_string(),
+            ),
         };
+        let help = esc(&help);
+        let title = format!(r#" title="{help}" data-help="{help}""#);
         let sel = if m.key == selected && m.error.is_none() {
             " selected"
         } else {
@@ -464,23 +514,15 @@ pub(super) const COMPARE_EXAMPLES: [(&str, &str); 3] = [
 /// The compare page: two questions side by side.
 pub fn compare(lang: Lang, models: &[ModelOption]) -> String {
     let t = |s: &'static str| tr(lang, s);
-    let modes = |selected: Mode| {
-        Mode::all()
-            .iter()
-            .map(|m| {
-                let sel = if *m == selected { " selected" } else { "" };
-                format!(r#"<option value="{}"{sel}>{}</option>"#, m.key(), esc(t(m.label())))
-            })
-            .collect::<String>()
-    };
     let panel = |side: &str, mode: Mode| {
         format!(
             r#"<div class="card"><h2>{side}</h2>
 <textarea id="q{side}" rows="3" placeholder="{placeholder}"></textarea>
-{model}<p><label>{method} <select id="m{side}">{modes}</select></label>
+{model}<p><label>{method} {modes}</label>
 <label><input type="checkbox" id="g{side}"> {ground}</label></p>
+<p class="muted help" id="h{side}"></p>
 <div id="out{side}" class="muted">{no_answer}</div></div>"#,
-            modes = modes(mode),
+            modes = mode_select(lang, &format!("m{side}"), "mode", mode),
             model = if models.len() > 1 {
                 format!(
                     "<p><label>LLM {}</label></p>",
@@ -533,17 +575,19 @@ document.getElementById('sameQ').onclick = function () {{
   document.getElementById('qB').value = document.getElementById('qA').value;
   var a = document.getElementById('mA'), b = document.getElementById('mB');
   if (b.value === a.value) {{ b.selectedIndex = (a.selectedIndex + 1) % b.options.length; }}
+  b.dispatchEvent(new Event('change'));
 }};
 var sameM = document.getElementById('sameM');
 if (sameM) {{
   sameM.onclick = function () {{
     document.getElementById('qB').value = document.getElementById('qA').value;
     document.getElementById('mB').value = document.getElementById('mA').value;
+    document.getElementById('mB').dispatchEvent(new Event('change'));
     document.getElementById('gB').checked = document.getElementById('gA').checked;
     var a = document.getElementById('lA'), b = document.getElementById('lB'), n = b.options.length;
     for (var i = 1; i <= n; i++) {{
       var o = b.options[(a.selectedIndex + i) % n];
-      if (!o.disabled && o.value !== a.value) {{ b.value = o.value; break; }}
+      if (!o.disabled && o.value !== a.value) {{ b.value = o.value; b.dispatchEvent(new Event('change')); break; }}
     }}
   }};
 }}
@@ -553,6 +597,8 @@ if (sameM) {{
   try {{ var m = localStorage.getItem('model' + side); var o = m && l.querySelector('option[value="' + CSS.escape(m) + '"]'); if (o && !o.disabled) {{ l.value = m; }} }} catch (e) {{}}
   l.addEventListener('change', function () {{ try {{ localStorage.setItem('model' + side, l.value); }} catch (e) {{}} }});
 }});
+{help_script}
+['A', 'B'].forEach(function (side) {{ bindHelp('m' + side, 'h' + side); }});
 function askOne(side) {{
   var q = document.getElementById('q' + side).value.trim(), out = document.getElementById('out' + side);
   if (!q) {{ out.textContent = '{no_question}'; return Promise.resolve(); }}
@@ -594,6 +640,7 @@ document.getElementById('askBoth').onclick = function () {{
                     &[("llm", &models.first().map(|m| m.name.clone()).unwrap_or_default())],
                 ))
             },
+            help_script = HELP_SCRIPT,
             same_model = if models.len() > 1 {
                 format!(
                     r#"<button type="button" class="plain" id="sameM">{}</button>"#,

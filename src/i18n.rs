@@ -336,14 +336,6 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Cuéntame algo interesante sobre los lugares de nacimiento de los abuelos.",
     ),
     ("Who was born in Andalucía?", "¿Quién nació en Andalucía?"),
-    (
-        "Knowledge graph: the LLM writes SPARQL + Wikidata (2 LLM calls)",
-        "Grafo de conocimiento: SPARQL + Wikidata (2 llamadas al LLM)",
-    ),
-    (
-        "Fast: all facts as text (1 LLM call)",
-        "Rápido: todos los hechos como texto (1 llamada al LLM)",
-    ),
     // Times and steps
     ("Time: {total} (LLM: {llm})", "Tiempo: {total} (LLM: {llm})"),
     ("Time: {total}", "Tiempo: {total}"),
@@ -366,10 +358,6 @@ pub const CATALOG: &[(&str, &str)] = &[
         "El grafo da todos los hechos como texto",
     ),
     // The RAG method
-    (
-        "RAG: a vector search finds texts made from the graph (1 LLM call)",
-        "RAG: una búsqueda vectorial encuentra textos hechos con el grafo (1 llamada al LLM)",
-    ),
     (
         "Graph gives the texts for the index",
         "El grafo da los textos para el índice",
@@ -421,10 +409,6 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Wikidata: {property} de {subject}: {values}.",
     ),
     (
-        "Wikidata SPARQL: the code links the names, the LLM writes a Wikidata query (2 or more LLM calls)",
-        "SPARQL de Wikidata: el código enlaza los nombres, el LLM escribe una consulta para Wikidata (2 o más llamadas al LLM)",
-    ),
-    (
         "Code links the names to Wikidata identifiers",
         "El código enlaza los nombres con identificadores de Wikidata",
     ),
@@ -448,6 +432,40 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("Open the page of {person}", "Abrir la página de {person}"),
     // More than one LLM
+    ("Graph first", "Primero el grafo"),
+    ("LLM writes SPARQL", "El LLM escribe SPARQL"),
+    ("All facts as text", "Todos los hechos como texto"),
+    ("Vector RAG", "RAG vectorial"),
+    ("Wikidata SPARQL", "SPARQL en Wikidata"),
+    (
+        "The code finds the answer in the graph and in Wikidata with fixed queries. The LLM only reads the question if the code does not understand it. 0 or 1 LLM calls.",
+        "El código busca la respuesta en el grafo y en Wikidata con consultas fijas. El LLM solo lee la pregunta si el código no la entiende. 0 o 1 llamadas al LLM.",
+    ),
+    (
+        "The LLM writes a SPARQL query for the class graph. The code runs it and adds facts from Wikidata. Then the LLM writes the answer. 2 LLM calls.",
+        "El LLM escribe una consulta SPARQL para el grafo de la clase. El código la ejecuta y añade hechos de Wikidata. Después el LLM escribe la respuesta. 2 llamadas al LLM.",
+    ),
+    (
+        "The LLM gets all the facts of the class graph as text and answers. No SPARQL, no Wikidata. 1 LLM call. Fast for a small class.",
+        "El LLM recibe todos los hechos del grafo de la clase como texto y responde. Sin SPARQL ni Wikidata. 1 llamada al LLM. Rápido para una clase pequeña.",
+    ),
+    (
+        "A vector search finds the texts made from the graph that are most similar to the question. The LLM answers with them. 1 LLM call.",
+        "Una búsqueda vectorial encuentra los textos hechos a partir del grafo más parecidos a la pregunta. El LLM responde con ellos. 1 llamada al LLM.",
+    ),
+    (
+        "The code links the names to Wikidata. The LLM writes a query for Wikidata, and the code checks it. 2 or more LLM calls.",
+        "El código enlaza los nombres con Wikidata. El LLM escribe una consulta para Wikidata y el código la comprueba. 2 o más llamadas al LLM.",
+    ),
+    ("Method: {method} · LLM: {llm}", "Método: {method} · LLM: {llm}"),
+    (
+        "Cloud API: the questions and the class facts go to the Internet.",
+        "API en la nube: las preguntas y los hechos de la clase van a Internet.",
+    ),
+    (
+        "Local model: the class data stays on this computer.",
+        "Modelo local: los datos de la clase se quedan en este ordenador.",
+    ),
     ("cloud", "nube"),
     ("not available", "no disponible"),
     ("Models that are not available", "Modelos que no están disponibles"),
@@ -857,10 +875,6 @@ pub const CATALOG: &[(&str, &str)] = &[
         "El grafo encuentra las personas que la respuesta olvidó",
     ),
     // The graph-first method
-    (
-        "Graph first: the code finds the answer in the graph and Wikidata (0 or 1 LLM calls)",
-        "Primero el grafo: el código busca la respuesta en el grafo y en Wikidata (0 o 1 llamadas al LLM)",
-    ),
     ("Code reads the question", "El código lee la pregunta"),
     ("LLM reads the question", "El LLM lee la pregunta"),
     (

@@ -383,7 +383,7 @@ async fn the_chat_can_use_the_fast_method() {
     let (_, html) = get(&router, "/chat").await;
     assert!(html.contains("Ana."));
     assert!(html.contains("Fast method"));
-    assert!(html.contains(r#"<option value="facts">"#));
+    assert!(html.contains(r#"<option value="facts" title="#));
 }
 
 /// Send a form. Return the status and the body.
@@ -488,14 +488,41 @@ async fn two_entries_of_the_same_person_can_merge() {
 }
 
 #[tokio::test]
+async fn the_methods_have_short_names_and_a_help_text() {
+    let (_, router) = app(&[]);
+    let (_, html) = get(&router, "/chat").await;
+    assert!(
+        html.contains(r#"<option value="graph" selected title="The code finds the answer in the graph"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"data-help="The LLM writes a SPARQL query for the class graph."#));
+    assert!(html.contains(">Graph first</option>") && html.contains(">Vector RAG</option>"));
+    assert!(html.contains(r#"id="modeHelp""#));
+    let (_, html) = get(&router, "/chat?lang=es").await;
+    assert!(html.contains(">Primero el grafo</option>"), "{html}");
+    assert!(html.contains("0 o 1 llamadas al LLM."));
+}
+
+#[tokio::test]
+async fn each_answer_shows_its_method_and_its_llm() {
+    let (state, router) = app(&["Ana was born in Madrid."]);
+    state.graph.add_student("Ana").unwrap();
+    post(&router, "/chat", "question=Where+was+Ana+born%3F&mode=facts").await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("Method: All facts as text · LLM: fake"), "{html}");
+}
+
+#[tokio::test]
 async fn the_compare_page_has_two_panels() {
     let (_, router) = app(&[]);
     let (status, html) = get(&router, "/compare").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains(r#"id="qA""#) && html.contains(r#"id="qB""#));
     // A: the graph-first method. B: the LLM writes SPARQL. The page compares them.
-    assert!(html.contains(r#"<option value="graph" selected>"#));
-    assert!(html.contains(r#"<option value="sparql" selected>"#));
+    assert!(html.contains(r#"<option value="graph" selected title="#));
+    assert!(html.contains(r#"<option value="sparql" selected title="#));
+    // Each panel shows the help of its method under the list.
+    assert!(html.contains(r#"id="hA""#) && html.contains(r#"id="hB""#));
     assert!(html.contains(r#"href="/compare""#));
 }
 
@@ -803,7 +830,7 @@ async fn the_debug_page_shows_each_model_of_llm_models() {
     let router = debug_app(&url, "AIzaGOOD");
     let (_, html) = get(&router, "/debug").await;
     assert!(
-        html.contains(r#"<option value="ollama:qwen2.5:7b">ollama / qwen2.5:7b</option>"#),
+        html.contains(r#"<option value="ollama:qwen2.5:7b" title="Local model: the class data stays on this computer." data-help="Local model: the class data stays on this computer.">ollama / qwen2.5:7b</option>"#),
         "{html}"
     );
     // The OpenAI model has no key: it is in the list, but it cannot be chosen.
@@ -1101,7 +1128,7 @@ async fn the_rag_method_shows_the_texts_that_it_found() {
         "{html}"
     );
     let (_, html) = get(&router, "/chat").await;
-    assert!(html.contains(r#"<option value="rag">"#));
+    assert!(html.contains(r#"<option value="rag" title="#));
 }
 
 #[tokio::test]
