@@ -566,6 +566,7 @@ Set these environment variables before `cargo run`.
 | `LLM_KEEP_ALIVE` | `30m`                    | How long Ollama keeps the model in memory. Ollama only. |
 | `LLM_WARMUP`   | `on`                       | Load the model when the server starts. Ollama only. |
 | `LLM_REASONING_EFFORT` | (none)             | For reasoning models: `none`, `minimal`, `low`, `medium` or `high`. OpenAI and Gemini only. |
+| `LLM_MODELS`   | (none)                     | More models for the chat and the compare page, for example `ollama:qwen2.5:7b, anthropic:claude-haiku-5-5`. See "More than one LLM". |
 
 The providers:
 
@@ -586,6 +587,47 @@ Notes:
 - Model names change often. Check the model list of the provider, and set `LLM_MODEL`.
 - A cloud provider needs a key. If the key is missing, the server stops with a clear message.
 - The time table shows the tokens for all providers. Only Ollama gives the load time.
+
+### More than one LLM
+
+The main model comes from the variables above. `LLM_MODELS` adds more models.
+Each entry is `provider:model`. Separate the entries with commas.
+The model name can have `:`, for example `ollama:llama3.2:3b`.
+
+```bash
+export LLM_MODEL=llama3.2:3b
+export LLM_MODELS="ollama:qwen2.5:7b, anthropic:claude-haiku-5-5, gemini:gemini-flash-latest"
+export ANTHROPIC_API_KEY=...   # the key of each cloud provider, as above
+export GEMINI_API_KEY=...
+cargo run
+```
+
+```nu
+$env.LLM_MODEL = "llama3.2:3b"
+$env.LLM_MODELS = "ollama:qwen2.5:7b, anthropic:claude-haiku-5-5, gemini:gemini-flash-latest"
+cargo run
+```
+
+Then:
+- **Chat**: the form has the list "LLM". The first model is the default. The browser remembers the choice.
+  Each answer shows the LLM that wrote it. All the models share the same conversation.
+- **Compare**: each panel has its own list "LLM". "Same question, other LLM" copies the question, the method
+  and the grounding of A to B, and chooses another LLM for B. Each answer shows the time and the LLM.
+  You can also compare two models and two methods at the same time.
+- **Test the LLM settings** (`/debug`): choose a model, then send a test request to it.
+
+Rules:
+- The keys come only from the provider variables: `OPENAI_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
+  and `ANTHROPIC_API_KEY`. `LLM_BASE_URL` and `LLM_API_KEY` are only for the models of the main provider.
+- A model with an error (for example no key, or no `:`) stays in the list as "not available", with the reason.
+  The server does not stop. The console also shows the reason.
+- The lists mark the cloud models with "(cloud)": with these models, the questions and the class facts go to the Internet.
+- `LLM_THINK`, `LLM_KEEP_ALIVE` and `LLM_REASONING_EFFORT` are the same for all the models.
+- When the server starts, it warms up the main model and the other local (Ollama) models, one after the other.
+  It sends nothing to the other cloud models: a cloud API can charge for it.
+- Two Ollama models need memory for both. By default, Ollama can unload one model to load the other.
+  Then the first answer after a change is slow. `OLLAMA_MAX_LOADED_MODELS=2` keeps both in memory if there is space.
+  For the compare page, `OLLAMA_NUM_PARALLEL=2` lets Ollama answer the two panels at the same time.
 
 ### Privacy with a cloud API
 

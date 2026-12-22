@@ -53,7 +53,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let embedder = config.embed.build();
     let app = App::from_config(
         graph,
-        config.llm.clone(),
+        &config.models,
         places,
         config.wikidata,
         embedder.clone(),
@@ -63,6 +63,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("LLM: {}", app.engine.llm.name());
     if let Some(note) = config.llm.privacy_note() {
         println!("{note}");
+    }
+    for model in app.models.iter().skip(1) {
+        match &model.error {
+            None => println!(
+                "Other LLM: {}{}",
+                model.name,
+                if model.cloud { " (cloud API)" } else { "" }
+            ),
+            Some(e) => println!("Other LLM: {} is not available: {e}", model.key),
+        }
     }
     println!("Wikidata: {}", if config.wikidata { "on" } else { "off" });
     println!(
@@ -76,9 +86,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Load the model in the background. The server starts at once.
         let warm = app.clone();
         tokio::spawn(async move {
-            match warm.engine.warm_up().await {
-                Ok(text) => println!("{text}"),
-                Err(e) => println!("LLM warm-up failed: {e}"),
+            // The main model (as before), then the other local models, one after the other.
+            // We do not send test requests to the other cloud APIs: they can charge for them.
+            for (_, model) in warm.models.iter().enumerate().filter(|(i, m)| *i == 0 || !m.cloud) {
+                let Some(engine) = &model.engine else { continue };
+                match engine.warm_up().await {
+                    Ok(text) => println!("{}: {text}", model.name),
+                    Err(e) => println!("LLM warm-up failed for {}: {e}", model.name),
+                }
             }
         });
     }

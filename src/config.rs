@@ -3,7 +3,7 @@
 
 use crate::embed::EmbedConfig;
 use crate::error::Result;
-use crate::llm::LlmConfig;
+use crate::llm::{LlmConfig, ModelSpec, model_specs};
 use std::path::PathBuf;
 
 /// The settings of the application.
@@ -19,6 +19,8 @@ pub struct Config {
     pub warm_up: bool,
     /// The LLM settings. See `LlmConfig::from_lookup`.
     pub llm: LlmConfig,
+    /// All the models: the main model, then `LLM_MODELS`. See `model_specs`.
+    pub models: Vec<ModelSpec>,
     /// The embedding settings for the RAG method. See `EmbedConfig::from_lookup`.
     pub embed: EmbedConfig,
 }
@@ -43,12 +45,15 @@ impl Config {
         let off = |key: &str| matches!(get(key).as_deref().map(str::trim), Some("off" | "false" | "0"));
         let wikidata = !off("WIKIDATA");
         let warm_up = !off("LLM_WARMUP");
+        let llm = LlmConfig::from_lookup(&get)?;
+        let models = model_specs(&llm, &get);
         Ok(Config {
             port,
             data_file,
             wikidata,
             warm_up,
-            llm: LlmConfig::from_lookup(&get)?,
+            llm,
+            models,
             embed: EmbedConfig::from_lookup(&get)?,
         })
     }

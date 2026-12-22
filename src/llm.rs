@@ -676,6 +676,17 @@ impl LlmConfig {
         })
     }
 
+    /// A short identifier of the model, for example `ollama:llama3.2:3b`.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.provider.key(), self.model)
+    }
+
+    /// `true` if the questions and the class facts go to the Internet.
+    pub fn is_cloud(&self) -> bool {
+        let local = self.base_url.contains("localhost") || self.base_url.contains("127.0.0.1");
+        self.provider.is_cloud() && !local
+    }
+
     /// A warning for the console if the class data goes to the Internet.
     pub fn privacy_note(&self) -> Option<String> {
         let local = self.base_url.contains("localhost") || self.base_url.contains("127.0.0.1");
@@ -702,10 +713,102 @@ impl LlmConfig {
     }
 }
 
+/// One model of the list `LLM_MODELS`: its settings, or the reason why we cannot use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSpec {
+    /// For example `anthropic:claude-haiku-4-5`.
+    pub key: String,
+    pub config: std::result::Result<LlmConfig, String>,
+}
+
+/// All the models of the app: first the main model (the `LLM_*` variables),
+/// then the models in `LLM_MODELS`. Each entry is `provider:model`, for example
+/// `LLM_MODELS="ollama:qwen2.5:7b, anthropic:claude-haiku-4-5"`.
+///
+/// For the other models, the keys come from `OPENAI_API_KEY`, `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`.
+/// `LLM_BASE_URL` and `LLM_API_KEY` are only for the models of the main provider.
+/// A model with an error (for example, no key) stays in the list with the reason.
+pub fn model_specs(main: &LlmConfig, get: impl Fn(&str) -> Option<String>) -> Vec<ModelSpec> {
+    let mut specs = vec![ModelSpec {
+        key: main.key(),
+        config: Ok(main.clone()),
+    }];
+    let list = get("LLM_MODELS").unwrap_or_default();
+    for entry in list.split([',', '\n']).map(str::trim).filter(|e| !e.is_empty()) {
+        let spec = match entry.split_once(':') {
+            Some((provider, model)) if !model.trim().is_empty() => {
+                let (provider, model) = (provider.trim().to_lowercase(), model.trim().to_string());
+                let same_provider = provider == main.provider.key();
+                let config = LlmConfig::from_lookup(|key| match key {
+                    "LLM_PROVIDER" => Some(provider.clone()),
+                    "LLM_MODEL" => Some(model.clone()),
+                    "LLM_BASE_URL" | "LLM_API_KEY" if !same_provider => None,
+                    other => get(other),
+                })
+                .map_err(|e| e.0);
+                let key = match &config {
+                    Ok(c) => c.key(),
+                    Err(_) => format!("{provider}:{model}"),
+                };
+                ModelSpec { key, config }
+            }
+            _ => ModelSpec {
+                key: entry.to_string(),
+                config: Err(format!(
+                    "Write the model as provider:model, for example ollama:llama3.2. Not '{entry}'."
+                )),
+            },
+        };
+        if !specs.iter().any(|s| s.key == spec.key) {
+            specs.push(spec);
+        }
+    }
+    specs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn llm_models_adds_more_models() {
+        let get = lookup(&[
+            ("LLM_MODEL", "llama3.2:3b"),
+            ("LLM_BASE_URL", "http://gpu:11434"),
+            (
+                "LLM_MODELS",
+                "ollama:qwen2.5:7b, anthropic:claude-haiku-4-5,ollama:llama3.2:3b, openai:gpt-x, nomodel",
+            ),
+            ("ANTHROPIC_API_KEY", "a-key"),
+        ]);
+        let main = LlmConfig::from_lookup(&get).unwrap();
+        let specs = model_specs(&main, &get);
+        let keys: Vec<&str> = specs.iter().map(|s| s.key.as_str()).collect();
+        // The main model is first. A model is not two times in the list.
+        assert_eq!(
+            keys,
+            [
+                "ollama:llama3.2:3b",
+                "ollama:qwen2.5:7b",
+                "anthropic:claude-haiku-4-5",
+                "openai:gpt-x",
+                "nomodel"
+            ]
+        );
+        // The same provider uses LLM_BASE_URL. The model name can have ':'.
+        let qwen = specs[1].config.as_ref().unwrap();
+        assert_eq!(
+            (qwen.base_url.as_str(), qwen.model.as_str()),
+            ("http://gpu:11434", "qwen2.5:7b")
+        );
+        let claude = specs[2].config.as_ref().unwrap();
+        assert_eq!(claude.base_url, "https://api.anthropic.com");
+        assert!(claude.is_cloud() && !qwen.is_cloud());
+        // No key, and a wrong entry: errors, not a crash.
+        assert!(specs[3].config.as_ref().unwrap_err().contains("OPENAI_API_KEY"));
+        assert!(specs[4].config.as_ref().unwrap_err().contains("provider:model"));
+    }
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();

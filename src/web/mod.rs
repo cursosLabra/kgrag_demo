@@ -8,7 +8,7 @@ use crate::debug::{self, Action};
 use crate::error::Error;
 use crate::graph::{FamilyGraph, is_person_id};
 use crate::i18n::{self, Lang, tr_dynamic};
-use crate::llm::{Llm, LlmConfig};
+use crate::llm::{Llm, LlmConfig, ModelSpec};
 use crate::relation::Relation;
 use crate::sparql_log::Target;
 use crate::viz::{self, DiagramOptions};
@@ -38,15 +38,56 @@ pub struct App {
     pub chat_error: Mutex<Option<String>>,
     /// The LLM settings, for the debug page. The key never goes to a page.
     pub llm_config: Option<LlmConfig>,
+    /// All the models. The first is the default: `engine` uses it.
+    pub models: Vec<Model>,
+}
+
+/// One LLM that the chat and the compare page can use.
+pub struct Model {
+    /// For example `ollama:llama3.2:3b`. The forms send it.
+    pub key: String,
+    /// For example `ollama / llama3.2:3b`.
+    pub name: String,
+    /// The questions and the class facts go to the Internet.
+    pub cloud: bool,
+    /// The chat engine with this LLM. `None` if we cannot use the model.
+    pub engine: Option<ChatEngine>,
+    /// Why we cannot use the model, for example no API key.
+    pub error: Option<String>,
+    /// The settings, for the debug page.
+    pub config: Option<LlmConfig>,
 }
 
 pub type AppState = Arc<App>;
 
 impl App {
     pub fn new(graph: FamilyGraph, llm: Arc<dyn Llm>, places: Arc<dyn PlaceService>, wikidata_on: bool) -> AppState {
+        App::with_models(graph, vec![(llm, false)], places, wikidata_on)
+    }
+
+    /// Make the app with more than one LLM. The tests use it. The first LLM is the default.
+    /// The key of each model is its name, and `bool` tells if it is a cloud API.
+    pub fn with_models(
+        graph: FamilyGraph,
+        llms: Vec<(Arc<dyn Llm>, bool)>,
+        places: Arc<dyn PlaceService>,
+        wikidata_on: bool,
+    ) -> AppState {
+        let (first, _) = llms.first().cloned().expect("The app needs one LLM.");
         // The tests use the word embedder: it needs no model.
         let engine =
-            ChatEngine::new(graph.clone(), llm, places.clone()).with_rag(Arc::new(crate::embed::WordEmbedder), None);
+            ChatEngine::new(graph.clone(), first, places.clone()).with_rag(Arc::new(crate::embed::WordEmbedder), None);
+        let models = llms
+            .into_iter()
+            .map(|(llm, cloud)| Model {
+                key: llm.name(),
+                name: llm.name(),
+                cloud,
+                engine: Some(engine.with_llm(llm)),
+                error: None,
+                config: None,
+            })
+            .collect();
         Arc::new(App {
             graph,
             places,
@@ -55,20 +96,50 @@ impl App {
             turns: Mutex::new(Vec::new()),
             chat_error: Mutex::new(None),
             llm_config: None,
+            models,
         })
     }
 
     /// Make the app from the LLM settings. The debug page can then test the LLM API.
+    /// `specs` has the main model first, then the models of `LLM_MODELS`.
     /// `embedder` and `index_file` are for the RAG method.
     pub fn from_config(
         graph: FamilyGraph,
-        llm_config: LlmConfig,
+        specs: &[ModelSpec],
         places: Arc<dyn PlaceService>,
         wikidata_on: bool,
         embedder: Arc<dyn crate::embed::Embedder>,
         index_file: Option<std::path::PathBuf>,
     ) -> AppState {
-        let engine = ChatEngine::new(graph.clone(), llm_config.build(), places.clone()).with_rag(embedder, index_file);
+        let main = specs
+            .first()
+            .and_then(|s| s.config.clone().ok())
+            .expect("The main LLM settings are correct.");
+        let engine = ChatEngine::new(graph.clone(), main.build(), places.clone()).with_rag(embedder, index_file);
+        let models = specs
+            .iter()
+            .map(|spec| match &spec.config {
+                Ok(config) => {
+                    let llm = config.build();
+                    Model {
+                        key: spec.key.clone(),
+                        name: llm.name(),
+                        cloud: config.is_cloud(),
+                        engine: Some(engine.with_llm(llm)),
+                        error: None,
+                        config: Some(config.clone()),
+                    }
+                }
+                Err(e) => Model {
+                    key: spec.key.clone(),
+                    name: spec.key.clone(),
+                    cloud: false,
+                    engine: None,
+                    error: Some(e.clone()),
+                    config: None,
+                },
+            })
+            .collect();
         Arc::new(App {
             graph,
             places,
@@ -76,8 +147,31 @@ impl App {
             wikidata_on,
             turns: Mutex::new(Vec::new()),
             chat_error: Mutex::new(None),
-            llm_config: Some(llm_config),
+            llm_config: Some(main),
+            models,
         })
+    }
+
+    /// The chat engine for a model key. An unknown key, or a model with an error, gives the default.
+    pub fn engine_for(&self, key: &str) -> &ChatEngine {
+        self.models
+            .iter()
+            .find(|m| m.key == key)
+            .and_then(|m| m.engine.as_ref())
+            .unwrap_or(&self.engine)
+    }
+
+    /// The models for the lists of the pages.
+    pub fn model_options(&self) -> Vec<html::ModelOption> {
+        self.models
+            .iter()
+            .map(|m| html::ModelOption {
+                key: m.key.clone(),
+                name: m.name.clone(),
+                cloud: m.cloud,
+                error: m.error.clone(),
+            })
+            .collect()
     }
 }
 
@@ -566,7 +660,7 @@ async fn neighbourhood_diagram(
 async fn chat_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
     let turns = app.turns.lock().await.clone();
     let error = app.chat_error.lock().await.take();
-    Html(html::chat(lang, &turns, &app.engine.llm.name(), error.as_deref()))
+    Html(html::chat(lang, &turns, &app.model_options(), error.as_deref()))
 }
 
 #[derive(Deserialize)]
@@ -577,6 +671,9 @@ struct AskForm {
     /// "1" to check the facts of the answer (the grounding phase).
     #[serde(default)]
     ground: String,
+    /// The key of the LLM. Empty for the default LLM.
+    #[serde(default)]
+    model: String,
 }
 
 async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect {
@@ -586,7 +683,7 @@ async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect
         let history = app.turns.lock().await.clone();
         let mode = Mode::from_key(&form.mode);
         match app
-            .engine
+            .engine_for(&form.model)
             .ask_grounded(&history, question, mode, form.ground == "1")
             .await
         {
@@ -598,7 +695,7 @@ async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect
 }
 
 async fn compare_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
-    Html(html::compare(lang, &app.engine.llm.name()))
+    Html(html::compare(lang, &app.model_options()))
 }
 
 /// Answer one question of the compare page. It has no history and it does not change the chat.
@@ -609,7 +706,11 @@ async fn compare_ask(State(app): State<AppState>, lang: Lang, Form(form): Form<A
         return (StatusCode::BAD_REQUEST, tr_dynamic(lang, "Write a question first.")).into_response();
     }
     let mode = Mode::from_key(&form.mode);
-    match app.engine.ask_grounded(&[], question, mode, form.ground == "1").await {
+    match app
+        .engine_for(&form.model)
+        .ask_grounded(&[], question, mode, form.ground == "1")
+        .await
+    {
         Ok(turn) => Html(html::answer_block(lang, &turn)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, tr_dynamic(lang, &e.0)).into_response(),
     }
@@ -725,8 +826,28 @@ async fn graph_page(State(app): State<AppState>, lang: Lang, Query(q): Query<Gra
     Ok(Html(html))
 }
 
-async fn debug_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
-    Html(html::debug(lang, app.llm_config.as_ref(), None))
+#[derive(Deserialize)]
+struct ModelQuery {
+    #[serde(default)]
+    model: String,
+}
+
+/// The settings of a model for the debug page: the chosen model, or the main model.
+fn debug_config<'a>(app: &'a App, key: &str) -> Option<&'a LlmConfig> {
+    app.models
+        .iter()
+        .find(|m| m.key == key)
+        .and_then(|m| m.config.as_ref())
+        .or(app.llm_config.as_ref())
+}
+
+async fn debug_page(State(app): State<AppState>, lang: Lang, Query(q): Query<ModelQuery>) -> Html<String> {
+    Html(html::debug(
+        lang,
+        &app.model_options(),
+        debug_config(&app, &q.model),
+        None,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -735,12 +856,14 @@ struct DebugForm {
     action: String,
     #[serde(default)]
     question: String,
+    #[serde(default)]
+    model: String,
 }
 
 /// Send one request to the LLM API and show all the details, but not the key.
 async fn debug_send(State(app): State<AppState>, lang: Lang, Form(form): Form<DebugForm>) -> Html<String> {
-    let Some(config) = app.llm_config.as_ref() else {
-        return Html(html::debug(lang, None, None));
+    let Some(config) = debug_config(&app, &form.model) else {
+        return Html(html::debug(lang, &app.model_options(), None, None));
     };
     let action = if form.action == "models" {
         Action::Models
@@ -753,7 +876,12 @@ async fn debug_send(State(app): State<AppState>, lang: Lang, Form(form): Form<De
     };
     let call = debug::api_call(config, action, question);
     let result = debug::send(config, action, &call).await;
-    Html(html::debug(lang, Some(config), Some((question, &call, &result))))
+    Html(html::debug(
+        lang,
+        &app.model_options(),
+        Some(config),
+        Some((question, &call, &result)),
+    ))
 }
 
 async fn graph_file(State(app): State<AppState>) -> WebResult<Response> {

@@ -53,6 +53,50 @@ async fn post_page(router: &Router, uri: &str, form: &str) -> (StatusCode, Strin
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
+/// An app with two fake LLMs: "fake" (the default) and "other".
+fn two_model_app(first: &[&str], second: &[&str]) -> (kgrag_demo::web::AppState, Router) {
+    let graph = FamilyGraph::in_memory().unwrap();
+    let state = App::with_models(
+        graph,
+        vec![(FakeLlm::new(first), false), (FakeLlm::named("other", second), true)],
+        Arc::new(FakeWikidata::default()),
+        true,
+    );
+    (state.clone(), router(state))
+}
+
+#[tokio::test]
+async fn the_chat_can_use_another_llm() {
+    let (state, router) = two_model_app(&["From the first LLM."], &["From the other LLM."]);
+    state.graph.add_student("Ana").unwrap();
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains(r#"<select id="model" name="model">"#), "{html}");
+    assert!(html.contains("other (cloud)"));
+    post(&router, "/chat", "question=Who+is+Ana%3F&mode=facts&model=other").await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("From the other LLM."), "{html}");
+    assert!(html.contains("LLM: other"));
+    // An unknown key uses the default LLM.
+    post(&router, "/chat", "question=Who+is+Ana%3F&mode=facts&model=nobody").await;
+    let (_, html) = get(&router, "/chat").await;
+    assert!(html.contains("From the first LLM."));
+}
+
+#[tokio::test]
+async fn the_compare_page_can_compare_two_llms() {
+    let (state, router) = two_model_app(&["Answer A."], &["Answer B."]);
+    state.graph.add_student("Ana").unwrap();
+    let (_, html) = get(&router, "/compare").await;
+    assert!(html.contains(r#"id="lA""#) && html.contains(r#"id="lB""#));
+    assert!(html.contains("Same question, other LLM"));
+    let (_, a) = post_body(&router, "/compare/ask", "question=Who+is+Ana%3F&mode=facts&model=fake").await;
+    let (_, b) = post_body(&router, "/compare/ask", "question=Who+is+Ana%3F&mode=facts&model=other").await;
+    assert!(a.contains("Answer A.") && a.contains("LLM: fake"), "{a}");
+    assert!(b.contains("Answer B.") && b.contains("LLM: other"), "{b}");
+    // The compare page does not change the chat.
+    assert!(state.turns.lock().await.is_empty());
+}
+
 #[tokio::test]
 async fn the_home_page_shows_the_status() {
     let (_, router) = app(&[]);
@@ -723,12 +767,14 @@ fn debug_app(base_url: &str, key: &str) -> Router {
         "LLM_PROVIDER" => Some("gemini".to_string()),
         "LLM_BASE_URL" => Some(base_url.to_string()),
         "GEMINI_API_KEY" => Some(key.to_string()),
+        "LLM_MODELS" => Some("ollama:qwen2.5:7b, openai:gpt-x".to_string()),
         _ => None,
     };
     let config = kgrag_demo::llm::LlmConfig::from_lookup(lookup).unwrap();
+    let specs = kgrag_demo::llm::model_specs(&config, lookup);
     let state = App::from_config(
         FamilyGraph::in_memory().unwrap(),
-        config,
+        &specs,
         Arc::new(FakeWikidata::default()),
         true,
         Arc::new(kgrag_demo::embed::WordEmbedder),
@@ -749,6 +795,24 @@ async fn the_debug_page_shows_the_settings_but_not_the_key() {
         "{html}"
     );
     assert!(!html.contains("AIzaGOOD"));
+}
+
+#[tokio::test]
+async fn the_debug_page_shows_each_model_of_llm_models() {
+    let url = fake_gemini().await;
+    let router = debug_app(&url, "AIzaGOOD");
+    let (_, html) = get(&router, "/debug").await;
+    assert!(
+        html.contains(r#"<option value="ollama:qwen2.5:7b">ollama / qwen2.5:7b</option>"#),
+        "{html}"
+    );
+    // The OpenAI model has no key: it is in the list, but it cannot be chosen.
+    assert!(html.contains("openai:gpt-x"));
+    assert!(html.contains("disabled"));
+    assert!(html.contains("OPENAI_API_KEY"));
+    let (_, html) = get(&router, "/debug?model=ollama%3Aqwen2.5%3A7b").await;
+    assert!(html.contains("<code>qwen2.5:7b</code>"), "{html}");
+    assert!(html.contains(r#"name="model" value="ollama:qwen2.5:7b""#));
 }
 
 #[tokio::test]

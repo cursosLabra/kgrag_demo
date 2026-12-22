@@ -447,6 +447,15 @@ pub const CATALOG: &[(&str, &str)] = &[
         "¿Unir las dos personas? No se puede deshacer.",
     ),
     ("Open the page of {person}", "Abrir la página de {person}"),
+    // More than one LLM
+    ("cloud", "nube"),
+    ("not available", "no disponible"),
+    ("Models that are not available", "Modelos que no están disponibles"),
+    (
+        "Ask the same question in two ways, with two methods, or with two LLMs.",
+        "Haz la misma pregunta de dos formas, con dos métodos, o con dos LLM.",
+    ),
+    ("Same question, other LLM", "Misma pregunta, otro LLM"),
     // The ontology
     (
         "On: the rules also give the schema.org terms.",

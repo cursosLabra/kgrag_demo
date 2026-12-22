@@ -875,7 +875,7 @@ const EXAMPLES: [&str; 6] = [
 ];
 
 /// The chat page.
-pub fn chat(lang: Lang, turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
+pub fn chat(lang: Lang, turns: &[Turn], models: &[ModelOption], error: Option<&str>) -> String {
     let t = |s: &'static str| tr(lang, s);
     let mut body = String::new();
     for turn in turns {
@@ -884,6 +884,9 @@ pub fn chat(lang: Lang, turns: &[Turn], llm_name: &str, error: Option<&str>) -> 
             esc(&turn.question),
             esc(&turn.answer)
         );
+        if models.len() > 1 {
+            body += &format!(r#"<p class="muted">LLM: {}</p>"#, esc(&turn.trace.llm));
+        }
         body += &grounding(lang, turn);
         body += &times(lang, turn);
         body += &trace(lang, turn);
@@ -918,10 +921,11 @@ pub fn chat(lang: Lang, turns: &[Turn], llm_name: &str, error: Option<&str>) -> 
 <div class="card">
 <form id="ask" method="post" action="/chat">
 <textarea name="question" id="question" rows="2" placeholder="{write}" required></textarea>
-<p class="row"><label>{method} <select name="mode" id="mode">{modes}</select></label>
+<p class="row">{model_choice}<label>{method} <select name="mode" id="mode">{modes}</select></label>
 <label title="{ground_help}"><input type="checkbox" name="ground" id="ground" value="1"> {ground_l}</label></p>
 <p class="row"><button id="send">{send}</button><span id="wait" class="muted"></span></p></form>
 <div class="examples muted">{examples_l} {examples}</div>
+{model_errors}
 <form method="post" action="/chat/reset"><p><button class="plain">{new}</button></p></form>
 </div>
 <script>
@@ -941,6 +945,11 @@ try {{ showTimes.checked = localStorage.getItem('showTimes') === '1'; }} catch (
 var mode = document.getElementById('mode');
 try {{ var saved = localStorage.getItem('mode'); if (saved) {{ mode.value = saved; }} }} catch (e) {{}}
 mode.addEventListener('change', function () {{ try {{ localStorage.setItem('mode', mode.value); }} catch (e) {{}} }});
+var model = document.getElementById('model');
+if (model) {{
+  try {{ var m = localStorage.getItem('model'); var o = m && model.querySelector('option[value="' + CSS.escape(m) + '"]'); if (o && !o.disabled) {{ model.value = m; }} }} catch (e) {{}}
+  model.addEventListener('change', function () {{ try {{ localStorage.setItem('model', model.value); }} catch (e) {{}} }});
+}}
 var ground = document.getElementById('ground');
 try {{ ground.checked = localStorage.getItem('ground') === '1'; }} catch (e) {{}}
 ground.addEventListener('change', function () {{ try {{ localStorage.setItem('ground', ground.checked ? '1' : '0'); }} catch (e) {{}} }});
@@ -955,8 +964,17 @@ window.scrollTo(0, document.body.scrollHeight);
             intro = esc(&trf(
                 lang,
                 "Ask in English or Spanish. LLM: {llm}. Open 'How I found this' to see the steps.",
-                &[("llm", llm_name)]
+                &[("llm", &models.first().map(|m| m.name.clone()).unwrap_or_default())]
             )),
+            model_choice = if models.len() > 1 {
+                format!(
+                    "<label>LLM {}</label>",
+                    model_select(lang, "model", "model", models, &models[0].key)
+                )
+            } else {
+                String::new()
+            },
+            model_errors = model_errors(lang, models),
             show_times = t("Show where the time goes"),
             write = t("Write a question"),
             method = t("Method"),
@@ -1218,13 +1236,77 @@ fn grounding(lang: Lang, turn: &Turn) -> String {
 /// One answer for the compare page: the answer, the time and the steps.
 pub fn answer_block(lang: Lang, turn: &Turn) -> String {
     format!(
-        r#"<div class="a">{}</div><p class="muted">{}</p>{}{}{}"#,
+        r#"<div class="a">{}</div><p class="muted">{} · LLM: {}</p>{}{}{}"#,
         esc(&turn.answer),
         trf(lang, "Time: {total}", &[("total", &seconds(turn.trace.total_ms))]),
+        esc(&turn.trace.llm),
         grounding(lang, turn),
         times(lang, turn),
         trace(lang, turn)
     )
+}
+
+/// One model in a list of models.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelOption {
+    /// For example `ollama:llama3.2:3b`.
+    pub key: String,
+    /// For example `ollama / llama3.2:3b`.
+    pub name: String,
+    /// The questions and the class facts go to the Internet.
+    pub cloud: bool,
+    /// Why we cannot use the model, for example no API key.
+    pub error: Option<String>,
+}
+
+/// A `<select>` with the models. A model with an error cannot be chosen.
+/// The first model is the default. The page remembers the choice in the browser.
+pub fn model_select(lang: Lang, id: &str, name: &str, models: &[ModelOption], selected: &str) -> String {
+    let mut options = String::new();
+    for m in models {
+        let mut label = m.name.clone();
+        if m.cloud {
+            label += &format!(" ({})", tr(lang, "cloud"));
+        }
+        let (disabled, title) = match &m.error {
+            Some(e) => {
+                label += &format!(" ({})", tr(lang, "not available"));
+                (" disabled", format!(r#" title="{}""#, esc(&tr_dynamic(lang, e))))
+            }
+            None => ("", String::new()),
+        };
+        let sel = if m.key == selected && m.error.is_none() {
+            " selected"
+        } else {
+            ""
+        };
+        options += &format!(
+            r#"<option value="{key}"{sel}{disabled}{title}>{label}</option>"#,
+            key = esc(&m.key),
+            label = esc(&label)
+        );
+    }
+    format!(r#"<select id="{id}" name="{name}">{options}</select>"#)
+}
+
+/// The models with an error, as a short note for the page.
+fn model_errors(lang: Lang, models: &[ModelOption]) -> String {
+    let lines: String = models
+        .iter()
+        .filter_map(|m| {
+            m.error
+                .as_ref()
+                .map(|e| format!("<li><code>{}</code>: {}</li>", esc(&m.key), esc(&tr_dynamic(lang, e))))
+        })
+        .collect();
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<details class="muted"><summary>{}</summary><ul>{lines}</ul></details>"#,
+            tr(lang, "Models that are not available")
+        )
+    }
 }
 
 /// The examples of the compare page: the questions of A and B, in English.
@@ -1242,7 +1324,7 @@ const COMPARE_EXAMPLES: [(&str, &str); 3] = [
 ];
 
 /// The compare page: two questions side by side.
-pub fn compare(lang: Lang, llm_name: &str) -> String {
+pub fn compare(lang: Lang, models: &[ModelOption]) -> String {
     let t = |s: &'static str| tr(lang, s);
     let modes = |selected: Mode| {
         Mode::all()
@@ -1257,10 +1339,18 @@ pub fn compare(lang: Lang, llm_name: &str) -> String {
         format!(
             r#"<div class="card"><h2>{side}</h2>
 <textarea id="q{side}" rows="3" placeholder="{placeholder}"></textarea>
-<p><label>{method} <select id="m{side}">{modes}</select></label>
+{model}<p><label>{method} <select id="m{side}">{modes}</select></label>
 <label><input type="checkbox" id="g{side}"> {ground}</label></p>
 <div id="out{side}" class="muted">{no_answer}</div></div>"#,
             modes = modes(mode),
+            model = if models.len() > 1 {
+                format!(
+                    "<p><label>LLM {}</label></p>",
+                    model_select(lang, &format!("l{side}"), "model", models, &models[0].key)
+                )
+            } else {
+                String::new()
+            },
             placeholder = t("Write the question in one way"),
             method = t("Method"),
             ground = t("Ground the answer"),
@@ -1294,8 +1384,9 @@ pub fn compare(lang: Lang, llm_name: &str) -> String {
 <div class="card"><div class="row"><button id="askBoth">{ask_both}</button>
 <button type="button" class="plain" id="copy">{copy}</button>
 <button type="button" class="plain" id="sameQ">{same}</button>
+{same_model}
 <span id="wait" class="muted"></span></div>
-<div class="examples muted">{examples_l} {examples}</div></div>
+<div class="examples muted">{examples_l} {examples}</div>{model_errors}</div>
 <div class="compare">{a}{b}</div>
 <script>
 function pair(b) {{ document.getElementById('qA').value = b.dataset.a; document.getElementById('qB').value = b.dataset.b; }}
@@ -1305,6 +1396,25 @@ document.getElementById('sameQ').onclick = function () {{
   var a = document.getElementById('mA'), b = document.getElementById('mB');
   if (b.value === a.value) {{ b.selectedIndex = (a.selectedIndex + 1) % b.options.length; }}
 }};
+var sameM = document.getElementById('sameM');
+if (sameM) {{
+  sameM.onclick = function () {{
+    document.getElementById('qB').value = document.getElementById('qA').value;
+    document.getElementById('mB').value = document.getElementById('mA').value;
+    document.getElementById('gB').checked = document.getElementById('gA').checked;
+    var a = document.getElementById('lA'), b = document.getElementById('lB'), n = b.options.length;
+    for (var i = 1; i <= n; i++) {{
+      var o = b.options[(a.selectedIndex + i) % n];
+      if (!o.disabled && o.value !== a.value) {{ b.value = o.value; break; }}
+    }}
+  }};
+}}
+['A', 'B'].forEach(function (side) {{
+  var l = document.getElementById('l' + side);
+  if (!l) {{ return; }}
+  try {{ var m = localStorage.getItem('model' + side); var o = m && l.querySelector('option[value="' + CSS.escape(m) + '"]'); if (o && !o.disabled) {{ l.value = m; }} }} catch (e) {{}}
+  l.addEventListener('change', function () {{ try {{ localStorage.setItem('model' + side, l.value); }} catch (e) {{}} }});
+}});
 function askOne(side) {{
   var q = document.getElementById('q' + side).value.trim(), out = document.getElementById('out' + side);
   if (!q) {{ out.textContent = '{no_question}'; return Promise.resolve(); }}
@@ -1312,6 +1422,8 @@ function askOne(side) {{
   out.textContent = '{working}';
   var timer = setInterval(function () {{ out.textContent = '{working} ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }}, 100);
   var body = new URLSearchParams({{ question: q, mode: document.getElementById('m' + side).value }});
+  var model = document.getElementById('l' + side);
+  if (model) {{ body.append('model', model.value); }}
   if (document.getElementById('g' + side).checked) {{ body.append('ground', '1'); }}
   return fetch('/compare/ask?lang={code}', {{ method: 'POST', body: body }})
     .then(function (r) {{ return r.text().then(function (t) {{ return {{ ok: r.ok, text: t }}; }}); }})
@@ -1333,11 +1445,26 @@ document.getElementById('askBoth').onclick = function () {{
 }};
 </script>"#,
             title = t("Compare two questions"),
-            intro = esc(&trf(
-                lang,
-                "Ask the same question in two ways, or with two methods. LLM: {llm}.",
-                &[("llm", llm_name)]
-            )),
+            intro = if models.len() > 1 {
+                esc(t(
+                    "Ask the same question in two ways, with two methods, or with two LLMs.",
+                ))
+            } else {
+                esc(&trf(
+                    lang,
+                    "Ask the same question in two ways, or with two methods. LLM: {llm}.",
+                    &[("llm", &models.first().map(|m| m.name.clone()).unwrap_or_default())],
+                ))
+            },
+            same_model = if models.len() > 1 {
+                format!(
+                    r#"<button type="button" class="plain" id="sameM">{}</button>"#,
+                    t("Same question, other LLM")
+                )
+            } else {
+                String::new()
+            },
+            model_errors = model_errors(lang, models),
             parallel = trf(
                 lang,
                 "The two questions start at the same time. Ollama answers them in parallel only with {var}.",
@@ -1359,7 +1486,12 @@ document.getElementById('askBoth').onclick = function () {{
 }
 
 /// The debug page: the LLM settings, a test request and its answer. It never shows the key.
-pub fn debug(lang: Lang, config: Option<&LlmConfig>, sent: Option<(&str, &ApiCall, &ApiResult)>) -> String {
+pub fn debug(
+    lang: Lang,
+    models: &[ModelOption],
+    config: Option<&LlmConfig>,
+    sent: Option<(&str, &ApiCall, &ApiResult)>,
+) -> String {
     let t = |s: &'static str| tr(lang, s);
     let Some(config) = config else {
         return page(
@@ -1462,16 +1594,28 @@ pub fn debug(lang: Lang, config: Option<&LlmConfig>, sent: Option<(&str, &ApiCal
         t("Test the LLM settings"),
         &format!(
             r#"<h1>{title}</h1>
+{chooser}
 <div class="card"><h2>{settings_t}</h2>
 <div class="scroll"><table>{settings}</table></div>{warnings}
 <p class="muted">{restart}</p></div>
-<div class="card"><form method="post" action="/debug">
+<div class="card"><form method="post" action="/debug"><input type="hidden" name="model" value="{model_key}">
 <p><label>{question_t}<br><input name="question" value="{question}" style="width:100%"></label></p>
 <p class="row"><button name="action" value="chat">{send}</button>
 <button class="plain" name="action" value="models">{models}</button></p>
 <p class="muted">{note}</p></form></div>
 {result}"#,
             title = t("Test the LLM settings"),
+            chooser = if models.len() > 1 {
+                format!(
+                    r#"<form class="row card" method="get" action="/debug"><label>LLM {}</label><button class="plain">{}</button></form>{}"#,
+                    model_select(lang, "model", "model", models, &config.key()),
+                    t("Show"),
+                    model_errors(lang, models)
+                )
+            } else {
+                String::new()
+            },
+            model_key = esc(&config.key()),
             settings_t = t("Settings"),
             restart = t("The settings come from environment variables. Change them and start the server again."),
             question_t = t("Test question"),

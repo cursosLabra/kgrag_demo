@@ -14,13 +14,20 @@ use std::sync::{Arc, Mutex};
 pub struct FakeLlm {
     replies: Mutex<VecDeque<String>>,
     seen: Mutex<Vec<Vec<Message>>>,
+    name: String,
 }
 
 impl FakeLlm {
     pub fn new(replies: &[&str]) -> Arc<Self> {
+        Self::named("fake", replies)
+    }
+
+    /// A fake LLM with another name. Tests with two LLMs use it.
+    pub fn named(name: &str, replies: &[&str]) -> Arc<Self> {
         Arc::new(FakeLlm {
             replies: Mutex::new(replies.iter().map(|r| r.to_string()).collect()),
             seen: Mutex::new(Vec::new()),
+            name: name.to_string(),
         })
     }
 
@@ -43,7 +50,7 @@ impl Llm for FakeLlm {
     }
 
     fn name(&self) -> String {
-        "fake".into()
+        self.name.clone()
     }
 }
 

@@ -328,16 +328,18 @@ pub fn wikidata_ids(table: &Table) -> Vec<String> {
 }
 
 /// The chat engine. See the module documentation.
+/// It is cheap to clone. All clones use the same caches and the same vector index.
+#[derive(Clone)]
 pub struct ChatEngine {
     pub graph: FamilyGraph,
     pub llm: Arc<dyn Llm>,
     pub places: Arc<dyn PlaceService>,
     /// The places that we already got from Wikidata. Place facts change slowly.
-    cache: Mutex<HashMap<String, Place>>,
+    cache: Arc<Mutex<HashMap<String, Place>>>,
     /// The birth places that we already asked Wikidata about, for their regions.
-    regions_tried: tokio::sync::Mutex<HashSet<String>>,
+    regions_tried: Arc<tokio::sync::Mutex<HashSet<String>>>,
     /// The vector index of the RAG method. `None` if there is no embedding model.
-    pub rag: Option<crate::rag::VectorIndex>,
+    pub rag: Option<Arc<crate::rag::VectorIndex>>,
 }
 
 impl ChatEngine {
@@ -346,8 +348,8 @@ impl ChatEngine {
             graph,
             llm,
             places,
-            cache: Mutex::new(HashMap::new()),
-            regions_tried: tokio::sync::Mutex::new(HashSet::new()),
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            regions_tried: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             rag: None,
         }
     }
@@ -358,8 +360,13 @@ impl ChatEngine {
         embedder: Arc<dyn crate::embed::Embedder>,
         index_file: Option<std::path::PathBuf>,
     ) -> Self {
-        self.rag = Some(crate::rag::VectorIndex::new(embedder, index_file));
+        self.rag = Some(Arc::new(crate::rag::VectorIndex::new(embedder, index_file)));
         self
+    }
+
+    /// The same engine with another LLM. The caches and the vector index stay the same.
+    pub fn with_llm(&self, llm: Arc<dyn Llm>) -> ChatEngine {
+        ChatEngine { llm, ..self.clone() }
     }
 
     /// Answer a question with the default mode (graph first). `history` has the earlier turns.
