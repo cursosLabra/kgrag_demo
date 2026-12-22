@@ -1,9 +1,12 @@
 //! Diagrams of the graph. We use rudof: <https://rudof-project.github.io>.
 //!
-//! The neighbourhood of a student has these arcs:
+//! The neighbourhood of a person has these arcs:
 //! - All the outgoing arcs, up to a depth. Depth 1 gives the parents and the birth place.
 //!   Depth 2 gives the grandparents. Depth 3 gives the birth places of the grandparents.
-//! - The incoming `kg:hasParent` arcs. They give the children of the student.
+//! - The incoming `kg:hasParent` arcs. They give the children of the person.
+//! - The incoming `kg:hasSibling` arcs. We store a sibling link in one direction only.
+//!
+//! The person can be a student or a relative.
 //!
 //! rudof finds the arcs. Then rudof draws the diagram as an interactive HTML page.
 //! The HTML page gets its JavaScript library from a CDN.
@@ -267,17 +270,37 @@ pub fn neighbourhood_triples(turtle: &str, node_iri: &str, depth: usize, details
         add(arc.map_err(rudof_error)?)?;
     }
 
+    // The incoming family links: the children (kg:hasParent),
+    // and the siblings that have the link only in the other direction (kg:hasSibling).
     // rudof reads each predicate as an IRI reference, thus we need the angle brackets.
-    let has_parent = [format!("<{KG}hasParent>")];
+    let incoming = [format!("<{KG}hasParent>"), format!("<{KG}hasSibling>")];
     let children = rudof
         .node_neighborhood(node_iri)
         .with_mode(&NodeInspectionMode::Incoming)
-        .with_predicates(&has_parent)
+        .with_predicates(&incoming)
         .with_depth(1)
         .execute()
         .map_err(rudof_error)?;
+    let mut linked = Vec::new();
     for arc in children {
-        add(arc.map_err(rudof_error)?)?;
+        let arc = arc.map_err(rudof_error)?;
+        linked.push(ntriples_term(&arc.neighbor)?);
+        add(arc)?;
+    }
+    // Show the names of these persons. Without a name, the diagram shows only the identifier.
+    let name = [format!("<{KG}name>")];
+    for node in linked {
+        let iri = node.trim_start_matches('<').trim_end_matches('>');
+        let names = rudof
+            .node_neighborhood(iri)
+            .with_mode(&NodeInspectionMode::Outgoing)
+            .with_predicates(&name)
+            .with_depth(1)
+            .execute()
+            .map_err(rudof_error)?;
+        for arc in names {
+            add(arc.map_err(rudof_error)?)?;
+        }
     }
     Ok(lines.into_iter().collect())
 }

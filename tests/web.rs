@@ -648,3 +648,41 @@ async fn the_rules_page_shows_the_rules_and_the_inferred_triples() {
     let (_, html) = get(&router, "/rules?lang=es").await;
     assert!(html.contains("Reglas de la familia"));
 }
+
+#[tokio::test]
+async fn a_relative_also_has_a_family_graph() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=father&name=Juan",
+    )
+    .await;
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=brother&name=Leo",
+    )
+    .await;
+    let juan = state.graph.persons_named("Juan")[0].id.clone();
+    let leo = state.graph.persons_named("Leo")[0].id.clone();
+
+    // The page of the father links to his graph under /people.
+    let (_, html) = get(&router, &format!("/people/{juan}")).await;
+    assert!(html.contains(&format!(r#"href="/people/{juan}/graph""#)), "{html}");
+    let (status, html) = get(&router, &format!("/people/{juan}/graph?depth=1&engine=d3")).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Family graph of Juan"));
+    assert!(html.contains(&format!(r#"src="/people/{juan}/graph.html?depth=1"#)));
+    // His child, Ana, is in the graph.
+    assert!(html.contains("&quot;Ana&quot;"), "{html}");
+    let (status, diagram) = get(&router, &format!("/people/{juan}/graph.html?depth=1&engine=d3")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(diagram.contains("D3"));
+
+    // The link Ana -> Leo is stored in one direction only. The graph of Leo still shows Ana.
+    let (status, html) = get(&router, &format!("/people/{leo}/graph?depth=1&engine=d3")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("&quot;Ana&quot;"), "{html}");
+}

@@ -332,7 +332,7 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative]) -> String {
             r#"<p><a href="/students">&larr; {all}</a></p>
 <h1>{name}{title_note}</h1>
 {intro}
-<p><a href="/students/{id}/graph">{see_graph}</a></p>
+<p><a href="/{base}/{id}/graph">{see_graph}</a></p>
 <div class="card"><p>{birth}: {place} <a href="/people/{id}/birthplace?back={id}">{change}</a></p>
 <form class="row" method="post" action="/people/{id}/name"><input type="hidden" name="back" value="{id}">
 <label>{first} <input name="name" value="{name}" size="12"></label><button class="plain">{save}</button></form></div>
@@ -384,6 +384,8 @@ pub fn neighbourhood(
 ) -> String {
     let t = |s: &'static str| tr(lang, s);
     let id = &student.id;
+    // The graph of a student is under /students. The graph of a relative is under /people.
+    let base = if student.is_student { "students" } else { "people" };
     let option = |value: &str, label: &str, selected: bool| {
         let selected = if selected { " selected" } else { "" };
         format!(r#"<option value="{}"{selected}>{}</option>"#, esc(value), esc(label))
@@ -424,7 +426,7 @@ pub fn neighbourhood(
             r#"<p><a href="/people/{id}">&larr; {back}</a></p>
 <h1>{title}</h1>
 <div class="card">
-<form method="get" action="/students/{id}/graph">
+<form method="get" action="/{base}/{id}/graph">
 <div class="row">
 <label>{depth_l} <select name="depth">{depths}</select></label>
 <label>{drawing_l} <select name="engine">{engines}</select></label>
@@ -444,8 +446,8 @@ pub fn neighbourhood(
 <p class="muted">{depth_note}</p>
 <p class="muted">{layout_note}</p>
 <p class="muted">{found} {interaction}</p>
-<iframe class="diagram" src="/students/{id}/graph.html?{query}" title="{family_graph}"></iframe>
-<p><a href="/students/{id}/graph.html?{query}" target="_blank">{open_tab}</a></p>
+<iframe class="diagram" src="/{base}/{id}/graph.html?{query}" title="{family_graph}"></iframe>
+<p><a href="/{base}/{id}/graph.html?{query}" target="_blank">{open_tab}</a></p>
 </div>
 <div class="card"><h2>{triples_title}</h2><pre>{turtle}</pre></div>"#,
             back = trf(lang, "Back to {name}", &[("name", &name)]),

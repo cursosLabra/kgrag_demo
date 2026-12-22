@@ -83,6 +83,8 @@ pub fn router(state: AppState) -> Router {
         .route("/students/{id}/relatives", post(add_relative))
         .route("/people/{id}", get(person_page))
         .route("/people/{id}/relatives", post(add_relative))
+        .route("/people/{id}/graph", get(neighbourhood_page))
+        .route("/people/{id}/graph.html", get(neighbourhood_diagram))
         .route("/students/{id}/graph", get(neighbourhood_page))
         .route("/students/{id}/graph.html", get(neighbourhood_diagram))
         .route("/people/{id}/name", post(set_name))
@@ -433,10 +435,8 @@ impl GraphOptions {
 
 /// The neighbourhood of a student, as Turtle, made with rudof.
 fn neighbourhood_turtle(app: &App, id: &str, o: &GraphOptions) -> WebResult<String> {
-    app.graph
-        .person(id)
-        .filter(|p| p.is_student)
-        .ok_or_else(|| not_found(id))?;
+    // Any person has a family graph: a student or a relative.
+    app.graph.person(id).ok_or_else(|| not_found(id))?;
     let iri = format!("{}{id}", crate::graph::PERSON);
     Ok(viz::neighbourhood_turtle(
         &app.graph.to_turtle()?,
