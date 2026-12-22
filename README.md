@@ -75,6 +75,37 @@ These persons are not real.
 | `/compare`  | Ask two questions side by side. Compare the answers.         |
 | `/graph`    | Run SPARQL queries. See all the data as Turtle.              |
 
+## Languages: English and Spanish
+
+All the pages are in English and in Spanish.
+The server chooses the language of each page in this order:
+
+1. The `lang` parameter in the URL, for example `/students?lang=es`.
+2. The `lang` cookie. The language button sets it.
+3. The language preference of the browser (the `Accept-Language` header).
+4. English.
+
+The language button is at the right of the menu. It has a globe icon.
+It shows the other language. Click it to change the language.
+You stay on the same page, and the cookie keeps the language for one year.
+
+The server sends the headers `Content-Language` and `Vary: Accept-Language, Cookie`.
+Thus caches keep a separate copy for each language.
+
+These parts also change with the language:
+- The family relations, for example "Abuela (lado de la madre)".
+- The place names from Wikidata, for example "Sevilla (España)".
+- The suggestions of the place autocomplete.
+- The steps, the checks and the evidence of the chat.
+- The error pages.
+
+The chat answers in the language of the question, not in the language of the page.
+The prompts for the LLM stay in English.
+
+To add or change a text, edit the catalog in `src/i18n.rs`.
+The English text is the key, as in gettext.
+A test checks that each text in the code has a Spanish translation.
+
 ## Privacy rules
 
 - We keep only first names.
@@ -556,6 +587,7 @@ cargo test
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
 | `src/llm.rs`          | The `Llm` trait and the Ollama, OpenAI and Anthropic clients. |
 | `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
+| `src/i18n.rs`         | The languages, the content negotiation and the Spanish texts. |
 | `src/checks.rs`       | The regions from Wikidata and the check of the claims. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |
 | `src/web/mod.rs`      | The web routes.                                        |
@@ -571,4 +603,4 @@ cargo test
 - Add other personal data, for example languages that a person speaks.
 - Let the LLM also write SPARQL queries for the Wikidata endpoint.
 - Check more types of facts, for example family relations.
-- Add a Spanish version of the web pages.
+- Add more languages, for example Catalan or Galician.

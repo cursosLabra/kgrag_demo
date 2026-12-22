@@ -64,10 +64,10 @@ async fn we_add_students_and_see_them() {
 #[tokio::test]
 async fn names_are_escaped() {
     let (_, router) = app(&[]);
-    post(&router, "/students", "names=%3Cscript%3E").await;
+    post(&router, "/students", "names=%3Cscript%3Ealert(1)").await;
     let (_, html) = get(&router, "/students").await;
-    assert!(!html.contains("<script>"));
-    assert!(html.contains("&lt;script&gt;"));
+    assert!(!html.contains("<script>alert"));
+    assert!(html.contains("&lt;script&gt;alert(1)"));
 }
 
 #[tokio::test]
@@ -302,6 +302,138 @@ async fn the_birth_place_page_has_the_autocomplete() {
     let (state, router) = app(&[]);
     let ana = state.graph.add_student("Ana").unwrap();
     let (_, html) = get(&router, &format!("/people/{ana}/birthplace?back={ana}")).await;
-    assert!(html.contains("/places/suggest?q="));
+    assert!(html.contains("/places/suggest?lang=en&q="));
     assert!(html.contains(r#"id="pickQid""#));
+}
+
+/// Send a GET request with headers. Return the response.
+async fn get_with(router: &Router, uri: &str, headers: &[(&str, &str)]) -> axum::response::Response {
+    let mut request = Request::get(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    router
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn text_of(response: axum::response::Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn the_page_language_comes_from_the_browser() {
+    let (_, router) = app(&[]);
+    let response = get_with(&router, "/students", &[("accept-language", "es-ES,es;q=0.9,en;q=0.8")]).await;
+    assert_eq!(response.headers()["content-language"], "es");
+    assert!(response.headers()["vary"].to_str().unwrap().contains("Accept-Language"));
+    let html = text_of(response).await;
+    assert!(html.contains(r#"<html lang="es">"#));
+    assert!(html.contains("<h1>Estudiantes</h1>"));
+    // The button offers the other language.
+    assert!(html.contains(r#"href="/lang/en""#));
+
+    let response = get_with(&router, "/students", &[]).await;
+    assert_eq!(response.headers()["content-language"], "en");
+    assert!(text_of(response).await.contains("<h1>Students</h1>"));
+}
+
+#[tokio::test]
+async fn the_cookie_wins_over_the_browser_and_the_url_wins_over_the_cookie() {
+    let (_, router) = app(&[]);
+    let es_browser = ("accept-language", "es");
+    let response = get_with(&router, "/", &[es_browser, ("cookie", "lang=en")]).await;
+    assert_eq!(response.headers()["content-language"], "en");
+    let response = get_with(&router, "/?lang=es", &[("cookie", "lang=en")]).await;
+    assert_eq!(response.headers()["content-language"], "es");
+}
+
+#[tokio::test]
+async fn the_language_button_sets_a_cookie_and_goes_back() {
+    let (_, router) = app(&[]);
+    let response = get_with(&router, "/lang/es?back=%2Fstudents%3Fx%3D1", &[]).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["location"], "/students?x=1");
+    let cookie = response.headers()["set-cookie"].to_str().unwrap();
+    assert!(cookie.starts_with("lang=es;"), "{cookie}");
+    assert!(cookie.contains("Path=/"));
+
+    // Without `back`, we use the Referer. Without both, we go home.
+    let response = get_with(&router, "/lang/en", &[("referer", "http://localhost:3000/chat")]).await;
+    assert_eq!(response.headers()["location"], "/chat");
+    let response = get_with(&router, "/lang/en", &[]).await;
+    assert_eq!(response.headers()["location"], "/");
+}
+
+#[tokio::test]
+async fn the_language_button_does_not_go_to_other_servers() {
+    let (_, router) = app(&[]);
+    for back in ["%2F%2Fevil.example", "https%3A%2F%2Fevil.example", "%2F%5Cevil.example"] {
+        let response = get_with(&router, &format!("/lang/es?back={back}"), &[]).await;
+        assert_eq!(response.headers()["location"], "/", "{back}");
+    }
+    let response = get_with(&router, "/lang/fr", &[]).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn errors_are_in_the_language_of_the_page() {
+    let (_, router) = app(&[]);
+    let response = get_with(&router, "/students/p99", &[("accept-language", "es")]).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let html = text_of(response).await;
+    assert!(html.contains("Algo salió mal"), "{html}");
+    assert!(
+        html.contains("No hay ninguna persona con el identificador &#39;p99&#39;."),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn the_family_and_the_places_are_in_spanish() {
+    use kgrag_demo::fakes::seville;
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    state.graph.set_birth_place(&ana, &seville()).unwrap();
+    state
+        .graph
+        .add_relative(
+            &ana,
+            kgrag_demo::relation::Relation::from_key("grandmother-mother-side").unwrap(),
+            Some("Rosa"),
+        )
+        .unwrap();
+    let html = text_of(get_with(&router, &format!("/students/{ana}?lang=es"), &[]).await).await;
+    assert!(html.contains("Sevilla (España)"), "{html}");
+    assert!(html.contains("Abuela (lado de la madre)"));
+    assert!(html.contains("Añadir un familiar"));
+}
+
+#[tokio::test]
+async fn the_strict_checks_are_in_spanish() {
+    use kgrag_demo::fakes::{lima, seville};
+    let (state, router) = app(&[
+        "Paco y Luis.\nCLAIMS\nBORN | Paco | Andalucía\nBORN | Luis | Andalucía",
+        "Paco.\nCLAIMS\nBORN | Paco | Andalucía",
+    ]);
+    let paco = state.graph.add_student("Paco").unwrap();
+    state.graph.set_birth_place(&paco, &seville()).unwrap();
+    let luis = state.graph.add_student("Luis").unwrap();
+    state.graph.set_birth_place(&luis, &lima()).unwrap();
+    let request = Request::post("/compare/ask?lang=es")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("question=Andaluc%C3%ADa%3F&mode=verified"))
+        .unwrap();
+    let html = text_of(router.clone().oneshot(request).await.unwrap()).await;
+    assert!(html.contains("VERIFICADO"), "{html}");
+    assert!(html.contains("Paco nació en Andalucía"));
+    assert!(
+        html.contains("Paco nació en Sevilla. Sevilla está en: Andalucía, España, Europa (Wikidata)."),
+        "{html}"
+    );
+    assert!(html.contains("El LLM escribe la respuesta y sus afirmaciones"));
+    assert!(html.contains("Comprobaciones: 1 verificadas, 0 falsas."));
 }

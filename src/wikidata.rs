@@ -5,6 +5,7 @@
 //! Later the chat can get more facts about the place from Wikidata.
 
 use crate::error::{Error, Result};
+use crate::i18n::Lang;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -72,11 +73,24 @@ impl Place {
 
     /// A name for people to read, for example "Madrid (Spain)".
     pub fn display_name(&self) -> String {
+        self.display_name_in(Lang::En)
+    }
+
+    /// The name in a language. If we have no Spanish name, we use the English name.
+    pub fn label_in(&self, lang: Lang) -> &str {
+        match (lang, &self.label_es) {
+            (Lang::Es, Some(es)) => es,
+            _ => &self.label,
+        }
+    }
+
+    /// A name for people to read in a language, for example "Sevilla (España)".
+    pub fn display_name_in(&self, lang: Lang) -> String {
         match &self.country {
             Some(country) if country.iri != self.iri => {
-                format!("{} ({})", self.label, country.label)
+                format!("{} ({})", self.label_in(lang), country.label_in(lang))
             }
-            _ => self.label.clone(),
+            _ => self.label_in(lang).to_string(),
         }
     }
 }
@@ -95,6 +109,10 @@ pub struct Candidate {
 pub trait PlaceService: Send + Sync {
     /// Find places with this name.
     async fn search(&self, text: &str) -> Result<Vec<Candidate>>;
+    /// Find places with this name. The names and descriptions are in a language, if possible.
+    async fn search_in(&self, text: &str, _lang: Lang) -> Result<Vec<Candidate>> {
+        self.search(text).await
+    }
     /// Get all the data about one place, with its country.
     async fn place(&self, qid: &str) -> Result<Place>;
     /// Get the larger places that contain these places: province, region, country, continent.
@@ -349,14 +367,18 @@ impl Default for WikidataClient {
 #[async_trait]
 impl PlaceService for WikidataClient {
     async fn search(&self, text: &str) -> Result<Vec<Candidate>> {
+        self.search_in(text, Lang::En).await
+    }
+
+    async fn search_in(&self, text: &str, lang: Lang) -> Result<Vec<Candidate>> {
         let json: Value = self
             .http
             .get(&self.api)
             .query(&[
                 ("action", "wbsearchentities"),
                 ("search", text),
-                ("language", "en"),
-                ("uselang", "en"),
+                ("language", lang.code()),
+                ("uselang", lang.code()),
                 ("type", "item"),
                 ("limit", "8"),
                 ("format", "json"),

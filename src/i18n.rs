@@ -1,0 +1,597 @@
+//! Two languages for the web pages: English and Spanish.
+//!
+//! How we choose the language of a page (content negotiation):
+//!
+//! 1. The `lang` parameter in the URL, for example `/students?lang=es`.
+//! 2. The `lang` cookie. The language button sets it.
+//! 3. The `Accept-Language` header of the browser.
+//! 4. English.
+//!
+//! The texts work like gettext: the English text is the key.
+//! `tr(Lang::Es, "Students")` gives "Estudiantes".
+//! If a text has no translation, we show the English text.
+
+/// A language of the web pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Lang {
+    #[default]
+    En,
+    Es,
+}
+
+/// The name of the cookie that keeps the language.
+pub const COOKIE: &str = "lang";
+
+impl Lang {
+    pub fn all() -> [Lang; 2] {
+        [Lang::En, Lang::Es]
+    }
+
+    /// The code for HTML and HTTP: `en` or `es`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Es => "es",
+        }
+    }
+
+    /// The name of the language, in that language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Es => "Español",
+        }
+    }
+
+    /// The other language. The language button shows it.
+    pub fn other(self) -> Lang {
+        match self {
+            Lang::En => Lang::Es,
+            Lang::Es => Lang::En,
+        }
+    }
+
+    /// Read a code like `es`, `ES` or `es-ES`.
+    pub fn from_code(code: &str) -> Option<Lang> {
+        let main = code.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+        Lang::all().into_iter().find(|l| l.code() == main)
+    }
+}
+
+/// Find the best language in an `Accept-Language` header, for example
+/// `es-ES,es;q=0.9,en;q=0.8`. Return `None` if we know none of the languages.
+pub fn from_accept_language(header: &str) -> Option<Lang> {
+    let mut best: Option<(f32, Lang)> = None;
+    for item in header.split(',') {
+        let mut parts = item.split(';');
+        let Some(lang) = parts.next().and_then(Lang::from_code) else {
+            continue;
+        };
+        let q = parts
+            .find_map(|p| p.trim().strip_prefix("q="))
+            .and_then(|q| q.trim().parse::<f32>().ok())
+            .unwrap_or(1.0);
+        // For the same quality, the first language wins.
+        if q > 0.0 && best.is_none_or(|(b, _)| q > b) {
+            best = Some((q, lang));
+        }
+    }
+    best.map(|(_, lang)| lang)
+}
+
+/// Find the value of the `lang` cookie in a `Cookie` header.
+pub fn from_cookie(header: &str) -> Option<Lang> {
+    header
+        .split(';')
+        .filter_map(|c| c.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .and_then(|(_, value)| Lang::from_code(value))
+}
+
+/// Choose the language of a request. See the module documentation for the order.
+pub fn negotiate(query: Option<&str>, cookie: Option<&str>, accept_language: Option<&str>) -> Lang {
+    query
+        .and_then(Lang::from_code)
+        .or_else(|| cookie.and_then(from_cookie))
+        .or_else(|| accept_language.and_then(from_accept_language))
+        .unwrap_or_default()
+}
+
+/// Translate a text. The English text is the key.
+pub fn tr(lang: Lang, en: &'static str) -> &'static str {
+    match lang {
+        Lang::En => en,
+        Lang::Es => spanish(en).unwrap_or(en),
+    }
+}
+
+/// Translate a text with values. `{name}` in the text gets the value of `name`.
+/// The values are not escaped: escape them first if they go into HTML.
+pub fn trf(lang: Lang, en: &'static str, values: &[(&str, &str)]) -> String {
+    let mut text = tr(lang, en).to_string();
+    for (name, value) in values {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
+/// Translate a text that is not known when we compile, for example an error message.
+/// If the catalog does not have the text, we keep it.
+pub fn tr_dynamic(lang: Lang, en: &str) -> String {
+    match lang {
+        Lang::En => en.to_string(),
+        Lang::Es => CATALOG
+            .iter()
+            .find(|(key, _)| *key == en)
+            .map(|(_, es)| es.to_string())
+            .unwrap_or_else(|| en.to_string()),
+    }
+}
+
+fn spanish(en: &str) -> Option<&'static str> {
+    CATALOG.iter().find(|(key, _)| *key == en).map(|(_, es)| *es)
+}
+
+/// The Spanish texts. The English text is the key.
+/// Keep the keys without double quotes: the completeness test reads them from the code.
+pub const CATALOG: &[(&str, &str)] = &[
+    // Menu and common texts
+    ("Family Knowledge Graph", "Grafo de conocimiento familiar"),
+    ("Home", "Inicio"),
+    ("Students", "Estudiantes"),
+    ("Chat", "Chat"),
+    ("Compare", "Comparar"),
+    ("Graph", "Grafo"),
+    ("Change the language", "Cambiar el idioma"),
+    ("Something went wrong", "Algo salió mal"),
+    ("Go back", "Volver"),
+    ("Save", "Guardar"),
+    ("Add", "Añadir"),
+    ("Remove", "Eliminar"),
+    ("change", "cambiar"),
+    ("not given", "sin datos"),
+    ("No results.", "No hay resultados."),
+    ("on", "activado"),
+    ("off", "desactivado"),
+    // Home page
+    ("Knowledge Graphs + LLMs", "Grafos de conocimiento + LLM"),
+    ("This demo has four parts.", "Esta demo tiene cuatro partes."),
+    (
+        "add the students and, if they want, their family data.",
+        "añade los estudiantes y, si quieren, los datos de su familia.",
+    ),
+    (
+        "ask questions in English or Spanish.",
+        "haz preguntas en inglés o en español.",
+    ),
+    (
+        "see the RDF data and run SPARQL queries.",
+        "mira los datos RDF y ejecuta consultas SPARQL.",
+    ),
+    (
+        "compare two questions or two methods side by side.",
+        "compara dos preguntas o dos métodos, uno al lado del otro.",
+    ),
+    (
+        "All family data is voluntary. Each person can share only what they want. We keep only first names.",
+        "Todos los datos familiares son voluntarios. Cada persona comparte solo lo que quiere. Solo guardamos nombres de pila.",
+    ),
+    ("Status", "Estado"),
+    ("Persons", "Personas"),
+    ("Places", "Lugares"),
+    ("Triples", "Tripletas"),
+    // Students
+    ("First name", "Nombre"),
+    ("Birth place", "Lugar de nacimiento"),
+    (
+        "There are no students. Add some names below.",
+        "No hay estudiantes. Añade algunos nombres abajo.",
+    ),
+    ("Add students", "Añadir estudiantes"),
+    (
+        "Write one first name on each line. Do not write family names.",
+        "Escribe un nombre en cada línea. No escribas apellidos.",
+    ),
+    ("(no name)", "(sin nombre)"),
+    ("Remove this person?", "¿Eliminar a esta persona?"),
+    (
+        "No family data. This is fine.",
+        "No hay datos familiares. No pasa nada.",
+    ),
+    ("All students", "Todos los estudiantes"),
+    ("See the family graph (rudof)", "Ver el grafo familiar (rudof)"),
+    ("Family", "Familia"),
+    (
+        "All family data is voluntary. Add only what the student wants to share.",
+        "Todos los datos familiares son voluntarios. Añade solo lo que el estudiante quiere compartir.",
+    ),
+    ("Relation", "Relación"),
+    ("Add a relative", "Añadir un familiar"),
+    ("First name (optional)", "Nombre (opcional)"),
+    (
+        "If you add a grandparent, uncle or aunt, we also add the parent on that side. The parent can have no name.",
+        "Si añades un abuelo, un tío o una tía, también añadimos el padre o la madre de ese lado. Puede no tener nombre.",
+    ),
+    (
+        "Remove the student and all the family data?",
+        "¿Eliminar al estudiante y todos los datos familiares?",
+    ),
+    (
+        "Remove this student and all the family data",
+        "Eliminar este estudiante y todos los datos familiares",
+    ),
+    // Family graph
+    ("Back to {name}", "Volver a {name}"),
+    ("Graph of {name}", "Grafo de {name}"),
+    ("Family graph of {name}", "Grafo familiar de {name}"),
+    ("Depth", "Profundidad"),
+    ("Drawing", "Dibujo"),
+    ("Layout", "Disposición"),
+    ("Lines", "Líneas"),
+    ("Default", "Por defecto"),
+    ("Direction", "Dirección"),
+    ("Top to bottom", "De arriba abajo"),
+    ("Left to right", "De izquierda a derecha"),
+    ("Spacing", "Espacio"),
+    (
+        "Physics (D3: other nodes move when you drag a node)",
+        "Física (D3: los otros nodos se mueven al arrastrar un nodo)",
+    ),
+    (
+        "Show details (types, genders, descriptions, Spanish names)",
+        "Mostrar detalles (tipos, géneros, descripciones, nombres en español)",
+    ),
+    ("Show", "Mostrar"),
+    (
+        "Depth 1: parents, children, siblings and birth place. Depth 2: grandparents, uncles and aunts. Depth 3: their birth places.",
+        "Profundidad 1: padres, hijos, hermanos y lugar de nacimiento. Profundidad 2: abuelos y tíos. Profundidad 3: sus lugares de nacimiento.",
+    ),
+    (
+        "The layouts Layered, Circular and Radial use Graphviz in the browser. Direction applies to Force and Layered.",
+        "Las disposiciones Por capas, Circular y Radial usan Graphviz en el navegador. La dirección se aplica a Fuerzas y Por capas.",
+    ),
+    (
+        "rudof found {triples} triples in {time}.",
+        "rudof encontró {triples} tripletas en {time}.",
+    ),
+    (
+        "The picture is static. It needs Graphviz on the server, but no Internet.",
+        "La imagen es estática. Necesita Graphviz en el servidor, pero no Internet.",
+    ),
+    (
+        "You can move the nodes and zoom.",
+        "Puedes mover los nodos y hacer zoom.",
+    ),
+    ("Family graph", "Grafo familiar"),
+    (
+        "Open the diagram in a new tab",
+        "Abrir el diagrama en una pestaña nueva",
+    ),
+    ("The triples (Turtle)", "Las tripletas (Turtle)"),
+    ("Force (nodes push each other)", "Fuerzas (los nodos se empujan)"),
+    ("Layered (generations in rows)", "Por capas (generaciones en filas)"),
+    ("Circular", "Circular"),
+    (
+        "Radial (rings around the student)",
+        "Radial (anillos alrededor del estudiante)",
+    ),
+    (
+        "Graphviz (static SVG, no Internet)",
+        "Graphviz (SVG estático, sin Internet)",
+    ),
+    // Birth place
+    ("Birth place of {name}", "Lugar de nacimiento de {name}"),
+    ("Back", "Volver"),
+    (
+        "Wikidata has no place with this name.",
+        "Wikidata no tiene ningún lugar con este nombre.",
+    ),
+    ("Use this place", "Usar este lugar"),
+    (
+        "Keep '{q}' as text only (no Wikidata link)",
+        "Guardar '{q}' solo como texto (sin enlace a Wikidata)",
+    ),
+    ("Remove the birth place", "Eliminar el lugar de nacimiento"),
+    ("City, town or country", "Ciudad, pueblo o país"),
+    ("Search in Wikidata", "Buscar en Wikidata"),
+    (
+        "Start to type: Wikidata suggests places. We link the place to Wikidata. Then the chat can use more facts about it.",
+        "Empieza a escribir: Wikidata sugiere lugares. Enlazamos el lugar con Wikidata. Así el chat puede usar más datos sobre él.",
+    ),
+    // Chat
+    (
+        "No questions yet. Try one of the examples.",
+        "Todavía no hay preguntas. Prueba uno de los ejemplos.",
+    ),
+    (
+        "Ask in English or Spanish. LLM: {llm}. Open 'How I found this' to see the steps.",
+        "Pregunta en español o en inglés. LLM: {llm}. Abre 'Cómo lo encontré' para ver los pasos.",
+    ),
+    ("Show where the time goes", "Mostrar en qué se va el tiempo"),
+    ("Write a question", "Escribe una pregunta"),
+    ("Method", "Método"),
+    ("Send", "Enviar"),
+    ("Examples:", "Ejemplos:"),
+    ("New conversation", "Nueva conversación"),
+    ("Working...", "Trabajando..."),
+    ("Who was born in Spain?", "¿Quién nació en España?"),
+    (
+        "Which students have grandparents born in another country?",
+        "¿Qué estudiantes tienen abuelos nacidos en otro país?",
+    ),
+    (
+        "How many students were born in each country?",
+        "¿Cuántos estudiantes nacieron en cada país?",
+    ),
+    (
+        "Where were the mothers of the students born?",
+        "¿Dónde nacieron las madres de los estudiantes?",
+    ),
+    (
+        "Which student has the biggest family in the graph?",
+        "¿Qué estudiante tiene la familia más grande en el grafo?",
+    ),
+    (
+        "Tell me something interesting about the birth places of the grandparents.",
+        "Cuéntame algo interesante sobre los lugares de nacimiento de los abuelos.",
+    ),
+    ("Who was born in Andalucía?", "¿Quién nació en Andalucía?"),
+    (
+        "Knowledge graph: SPARQL + Wikidata (2 LLM calls)",
+        "Grafo de conocimiento: SPARQL + Wikidata (2 llamadas al LLM)",
+    ),
+    (
+        "Fast: all facts as text (1 LLM call)",
+        "Rápido: todos los hechos como texto (1 llamada al LLM)",
+    ),
+    (
+        "Strict: facts as text, then check the facts with Wikidata (1 or 2 LLM calls)",
+        "Estricto: hechos como texto y comprobación con Wikidata (1 o 2 llamadas al LLM)",
+    ),
+    // Times and steps
+    ("Time: {total} (LLM: {llm})", "Tiempo: {total} (LLM: {llm})"),
+    ("Time: {total}", "Tiempo: {total}"),
+    ("Step", "Paso"),
+    ("Time", "Tiempo"),
+    ("Detail", "Detalle"),
+    (
+        "Wikidata gives the regions of the birth places",
+        "Wikidata da las regiones de los lugares de nacimiento",
+    ),
+    ("LLM writes the SPARQL query", "El LLM escribe la consulta SPARQL"),
+    ("LLM corrects the SPARQL query", "El LLM corrige la consulta SPARQL"),
+    ("Oxigraph runs the query", "Oxigraph ejecuta la consulta"),
+    (
+        "Wikidata gives facts about places",
+        "Wikidata da datos sobre los lugares",
+    ),
+    (
+        "Graph gives all facts as text",
+        "El grafo da todos los hechos como texto",
+    ),
+    ("LLM writes the answer", "El LLM escribe la respuesta"),
+    (
+        "LLM writes the answer and its claims",
+        "El LLM escribe la respuesta y sus afirmaciones",
+    ),
+    (
+        "Code checks the claims with Wikidata",
+        "El código comprueba las afirmaciones con Wikidata",
+    ),
+    ("LLM corrects the answer", "El LLM corrige la respuesta"),
+    (
+        "Code checks the new claims",
+        "El código comprueba las nuevas afirmaciones",
+    ),
+    // How I found this
+    ("How I found this", "Cómo lo encontré"),
+    (
+        "Fast method: the LLM got all the class facts as text. There was no SPARQL query and no Wikidata call.",
+        "Método rápido: el LLM recibió todos los hechos de la clase como texto. No hubo consulta SPARQL ni llamada a Wikidata.",
+    ),
+    (
+        "Strict method: the LLM got all the class facts as text. It listed the facts of its answer. The code checked each fact with Wikidata.",
+        "Método estricto: el LLM recibió todos los hechos de la clase como texto. Hizo una lista de los hechos de su respuesta. El código comprobó cada hecho con Wikidata.",
+    ),
+    (
+        "1. The LLM wrote this SPARQL query:",
+        "1. El LLM escribió esta consulta SPARQL:",
+    ),
+    (
+        "1. The LLM decided that the question needs no class data.",
+        "1. El LLM decidió que la pregunta no necesita datos de la clase.",
+    ),
+    (
+        "2. The class graph gave {n} rows:",
+        "2. El grafo de la clase dio {n} filas:",
+    ),
+    ("3. Facts from Wikidata:", "3. Datos de Wikidata:"),
+    (
+        "4. The query gave no rows. The LLM also got all the class facts as text.",
+        "4. La consulta no dio filas. El LLM también recibió todos los hechos de la clase como texto.",
+    ),
+    (
+        "The answer had no facts about birth places to check.",
+        "La respuesta no tenía datos sobre lugares de nacimiento que comprobar.",
+    ),
+    ("Check", "Comprobación"),
+    ("Claim", "Afirmación"),
+    ("Evidence", "Evidencia"),
+    ("VERIFIED", "VERIFICADO"),
+    ("WRONG", "FALSO"),
+    ("CANNOT CHECK", "NO SE PUEDE COMPROBAR"),
+    (
+        "Some facts were wrong. The LLM wrote the answer again. This was the first answer:",
+        "Algunos hechos eran falsos. El LLM escribió la respuesta otra vez. Esta fue la primera respuesta:",
+    ),
+    (
+        "Checks: {ok} verified, {wrong} wrong.",
+        "Comprobaciones: {ok} verificadas, {wrong} falsas.",
+    ),
+    ("{person} was born in {place}", "{person} nació en {place}"),
+    ("{place} is in {region}", "{place} está en {region}"),
+    ("{person} was born in {place}.", "{person} nació en {place}."),
+    (
+        "{place} is in: {list} ({source}).",
+        "{place} está en: {list} ({source}).",
+    ),
+    (
+        "{place} has no larger places in {source}.",
+        "{place} no tiene lugares más grandes en {source}.",
+    ),
+    ("It is not in {region}.", "No está en {region}."),
+    (
+        "The graph has no person with the name {name}.",
+        "El grafo no tiene ninguna persona con el nombre {name}.",
+    ),
+    (
+        "The graph has no birth place for {name}.",
+        "El grafo no tiene lugar de nacimiento para {name}.",
+    ),
+    (
+        "The graph has no place with the name {name}.",
+        "El grafo no tiene ningún lugar con el nombre {name}.",
+    ),
+    ("the stored copy of Wikidata", "la copia guardada de Wikidata"),
+    // Compare
+    ("Compare two questions", "Comparar dos preguntas"),
+    (
+        "Ask the same question in two ways, or with two methods. LLM: {llm}.",
+        "Haz la misma pregunta de dos formas, o con dos métodos. LLM: {llm}.",
+    ),
+    (
+        "The two questions start at the same time. Ollama answers them in parallel only with {var}.",
+        "Las dos preguntas empiezan a la vez. Ollama las responde en paralelo solo con {var}.",
+    ),
+    ("Ask both", "Preguntar las dos"),
+    ("Copy A to B", "Copiar A en B"),
+    ("Same question, other method", "Misma pregunta, otro método"),
+    ("Write the question in one way", "Escribe la pregunta de una forma"),
+    ("No answer yet.", "Todavía no hay respuesta."),
+    ("No question.", "No hay pregunta."),
+    ("Both done in {s} s.", "Las dos terminaron en {s} s."),
+    ("Error:", "Error:"),
+    (
+        "List the people whose birth place is in Spain.",
+        "Lista las personas cuyo lugar de nacimiento está en España.",
+    ),
+    // Graph page
+    ("The Knowledge Graph", "El grafo de conocimiento"),
+    ("SPARQL query", "Consulta SPARQL"),
+    (
+        "The prefixes kg:, person:, place:, wd:, rdf: and rdfs: are ready to use. The query cannot change the data.",
+        "Los prefijos kg:, person:, place:, wd:, rdf: y rdfs: ya están declarados. La consulta no puede cambiar los datos.",
+    ),
+    ("Run", "Ejecutar"),
+    ("All the data (Turtle)", "Todos los datos (Turtle)"),
+    ("Download the file", "Descargar el archivo"),
+    // Errors
+    (
+        "There is no person with the identifier '{id}'.",
+        "No hay ninguna persona con el identificador '{id}'.",
+    ),
+    ("Choose a place first.", "Primero elige un lugar."),
+    ("Write a question first.", "Primero escribe una pregunta."),
+    ("The question failed: {error}", "La pregunta falló: {error}"),
+    (
+        "Wikidata is off. You can keep the place as text.",
+        "Wikidata está desactivado. Puedes guardar el lugar como texto.",
+    ),
+    ("Unknown language: {code}", "Idioma desconocido: {code}"),
+    ("Unknown relation '{relation}'.", "Relación desconocida: '{relation}'."),
+    (
+        "A student must have a first name.",
+        "Un estudiante debe tener un nombre.",
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn we_read_language_codes() {
+        assert_eq!(Lang::from_code("es"), Some(Lang::Es));
+        assert_eq!(Lang::from_code("ES-es"), Some(Lang::Es));
+        assert_eq!(Lang::from_code("en_GB"), Some(Lang::En));
+        assert_eq!(Lang::from_code("fr"), None);
+        assert_eq!(Lang::Es.other(), Lang::En);
+    }
+
+    #[test]
+    fn the_browser_preference_uses_the_quality() {
+        assert_eq!(from_accept_language("es-ES,es;q=0.9,en;q=0.8"), Some(Lang::Es));
+        assert_eq!(from_accept_language("fr-FR, en;q=0.5, es;q=0.7"), Some(Lang::Es));
+        assert_eq!(from_accept_language("en-US,en;q=0.9,es;q=0.8"), Some(Lang::En));
+        assert_eq!(from_accept_language("es;q=0, en;q=0.1"), Some(Lang::En));
+        assert_eq!(from_accept_language("de, fr"), None);
+        assert_eq!(from_accept_language(""), None);
+    }
+
+    #[test]
+    fn we_read_the_cookie() {
+        assert_eq!(from_cookie("a=1; lang=es; b=2"), Some(Lang::Es));
+        assert_eq!(from_cookie("language=es"), None);
+        assert_eq!(from_cookie("lang=xx"), None);
+    }
+
+    #[test]
+    fn the_url_wins_then_the_cookie_then_the_browser() {
+        assert_eq!(negotiate(Some("en"), Some("lang=es"), Some("es")), Lang::En);
+        assert_eq!(negotiate(None, Some("lang=en"), Some("es")), Lang::En);
+        assert_eq!(negotiate(None, None, Some("es")), Lang::Es);
+        assert_eq!(negotiate(Some("xx"), None, Some("es")), Lang::Es);
+        assert_eq!(negotiate(None, None, None), Lang::En);
+    }
+
+    #[test]
+    fn we_translate_with_values() {
+        assert_eq!(tr(Lang::Es, "Students"), "Estudiantes");
+        assert_eq!(tr(Lang::En, "Students"), "Students");
+        assert_eq!(tr(Lang::Es, "A text with no translation"), "A text with no translation");
+        assert_eq!(trf(Lang::Es, "Graph of {name}", &[("name", "Ana")]), "Grafo de Ana");
+        assert_eq!(tr_dynamic(Lang::Es, "Choose a place first."), "Primero elige un lugar.");
+        assert_eq!(tr_dynamic(Lang::Es, "Other error"), "Other error");
+    }
+
+    #[test]
+    fn the_catalog_has_no_double_keys() {
+        for (i, (key, _)) in CATALOG.iter().enumerate() {
+            assert!(!CATALOG[i + 1..].iter().any(|(k, _)| k == key), "double key: {key}");
+        }
+    }
+
+    /// Each text in `tr(lang, "...")`, `t("...")` and `trf(lang, "...", ...)` must have a Spanish text.
+    #[test]
+    fn all_the_texts_in_the_code_have_a_translation() {
+        let files = [
+            include_str!("web/html.rs"),
+            include_str!("web/mod.rs"),
+            include_str!("checks.rs"),
+            include_str!("chat.rs"),
+            include_str!("viz.rs"),
+        ];
+        let mut missing = Vec::new();
+        for file in files {
+            for marker in ["tr(lang, \"", "t(\"", "trf(lang, \"", "tf(\"", "tr_key(\""] {
+                for (start, _) in file.match_indices(marker) {
+                    // `get("` also ends with `t("`. The marker must start a name.
+                    let before = file[..start].chars().next_back().unwrap_or(' ');
+                    if before.is_alphanumeric() || before == '_' {
+                        continue;
+                    }
+                    let part = &file[start + marker.len()..];
+                    let Some(end) = part.find('"') else { continue };
+                    let key = &part[..end];
+                    if key.is_empty() || key.contains('\\') {
+                        continue;
+                    }
+                    if spanish(key).is_none() && !missing.contains(&key) {
+                        missing.push(key);
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "No Spanish text for: {missing:#?}");
+    }
+}

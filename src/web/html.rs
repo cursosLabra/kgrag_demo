@@ -4,6 +4,7 @@
 use crate::chat::{Mode, Turn};
 use crate::checks::Verdict;
 use crate::graph::{Person, Relative, Stats, Table};
+use crate::i18n::{Lang, tr, tr_dynamic, trf};
 use crate::llm::seconds;
 use crate::relation::Relation;
 use crate::viz::{self, DiagramOptions, Engine};
@@ -74,97 +75,162 @@ select { max-width:100%; }
 .suggest li button { display:block; width:100%; text-align:left; background:transparent; color:var(--text); border:none; border-bottom:1px solid var(--line); border-radius:0; padding:8px 10px; }
 .suggest li:last-child button { border-bottom:none; }
 .suggest li button:hover, .suggest li button:focus { background:var(--soft); }
+nav a.lang { display:inline-flex; align-items:center; gap:6px; font-weight:500; border:1px solid var(--line); border-radius:999px; padding:2px 10px; }
+nav a.lang svg { width:18px; height:18px; }
 "#;
 
-/// The common frame of all pages.
-pub fn page(title: &str, body: &str) -> String {
+/// The internationalization icon: a globe.
+const GLOBE: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>"#;
+
+/// The button that changes the language. It shows the other language.
+/// The script adds the current page, so the user stays on the same page.
+fn language_switch(lang: Lang) -> String {
+    let other = lang.other();
     format!(
-        r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title><style>{STYLE}</style></head>
-<body><nav><b>Family Knowledge Graph</b><a href="/">Home</a><a href="/students">Students</a><a href="/chat">Chat</a><a href="/compare">Compare</a><a href="/graph">Graph</a></nav>
-<main>{body}</main></body></html>"#,
-        title = esc(title)
+        r#"<a class="lang" id="langSwitch" href="/lang/{code}" hreflang="{code}" lang="{code}" title="{title}" aria-label="{title}: {name}">{GLOBE}<span>{name}</span></a>
+<script>(function () {{
+  var p = new URLSearchParams(location.search); p.delete('lang');
+  var back = location.pathname + (p.toString() ? '?' + p.toString() : '');
+  document.getElementById('langSwitch').href += '?back=' + encodeURIComponent(back);
+}})();</script>"#,
+        code = other.code(),
+        name = other.name(),
+        title = tr(lang, "Change the language"),
     )
 }
 
-/// A page that shows an error.
-pub fn error_page(message: &str) -> String {
+/// The common frame of all pages.
+pub fn page(lang: Lang, title: &str, body: &str) -> String {
+    let t = |s: &'static str| tr(lang, s);
+    format!(
+        r#"<!doctype html>
+<html lang="{code}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title><style>{STYLE}</style></head>
+<body><nav><b>{brand}</b><a href="/">{home}</a><a href="/students">{students}</a><a href="/chat">{chat}</a><a href="/compare">{compare}</a><a href="/graph">{graph}</a>{switch}</nav>
+<main>{body}</main></body></html>"#,
+        code = lang.code(),
+        title = esc(title),
+        brand = t("Family Knowledge Graph"),
+        home = t("Home"),
+        students = t("Students"),
+        chat = t("Chat"),
+        compare = t("Compare"),
+        graph = t("Graph"),
+        switch = language_switch(lang),
+    )
+}
+
+/// A page that shows an error. We translate the message if the catalog has it.
+pub fn error_page(lang: Lang, message: &str) -> String {
     page(
+        lang,
         "Error",
         &format!(
-            r#"<div class="card"><h1>Something went wrong</h1><p class="error">{}</p><p><a href="javascript:history.back()">Go back</a></p></div>"#,
-            esc(message)
+            r#"<div class="card"><h1>{title}</h1><p class="error">{msg}</p><p><a href="javascript:history.back()">{back}</a></p></div>"#,
+            title = tr(lang, "Something went wrong"),
+            msg = esc(&tr_dynamic(lang, message)),
+            back = tr(lang, "Go back"),
         ),
     )
 }
 
 /// The home page.
-pub fn home(stats: &Stats, llm_name: &str, wikidata_on: bool) -> String {
-    let wikidata = if wikidata_on { "on" } else { "off" };
+pub fn home(lang: Lang, stats: &Stats, llm_name: &str, wikidata_on: bool) -> String {
+    let t = |s: &'static str| tr(lang, s);
+    let wikidata = if wikidata_on { t("on") } else { t("off") };
     page(
-        "Family Knowledge Graph",
+        lang,
+        t("Family Knowledge Graph"),
         &format!(
-            r#"<h1>Knowledge Graphs + LLMs</h1>
+            r#"<h1>{h1}</h1>
 <div class="card">
-<p>This demo has three parts.</p>
+<p>{parts}</p>
 <ol>
-<li><a href="/students">Students</a>: add the students and, if they want, their family data.</li>
-<li><a href="/chat">Chat</a>: ask questions in English or Spanish.</li>
-<li><a href="/graph">Graph</a>: see the RDF data and run SPARQL queries.</li>
+<li><a href="/students">{students}</a>: {students_text}</li>
+<li><a href="/chat">{chat}</a>: {chat_text}</li>
+<li><a href="/compare">{compare}</a>: {compare_text}</li>
+<li><a href="/graph">{graph}</a>: {graph_text}</li>
 </ol>
-<p class="muted">All family data is voluntary. Each person can share only what they want. We keep only first names.</p>
+<p class="muted">{voluntary}</p>
 </div>
-<div class="card"><h2>Status</h2>
-<p>Students: <b>{}</b>. Persons: <b>{}</b>. Places: <b>{}</b>. Triples: <b>{}</b>.</p>
+<div class="card"><h2>{status}</h2>
+<p>{students}: <b>{}</b>. {persons}: <b>{}</b>. {places}: <b>{}</b>. {triples}: <b>{}</b>.</p>
 <p>LLM: <b>{}</b>. Wikidata: <b>{}</b>.</p></div>"#,
             stats.students,
             stats.persons,
             stats.places,
             stats.triples,
             esc(llm_name),
-            wikidata
+            wikidata,
+            h1 = t("Knowledge Graphs + LLMs"),
+            parts = t("This demo has four parts."),
+            students = t("Students"),
+            students_text = t("add the students and, if they want, their family data."),
+            chat = t("Chat"),
+            chat_text = t("ask questions in English or Spanish."),
+            compare = t("Compare"),
+            compare_text = t("compare two questions or two methods side by side."),
+            graph = t("Graph"),
+            graph_text = t("see the RDF data and run SPARQL queries."),
+            voluntary =
+                t("All family data is voluntary. Each person can share only what they want. We keep only first names."),
+            status = t("Status"),
+            persons = t("Persons"),
+            places = t("Places"),
+            triples = t("Triples"),
         ),
     )
 }
 
-fn birth_place_text(person: &Person) -> String {
+fn birth_place_text(lang: Lang, person: &Person) -> String {
     match &person.birth_place {
-        Some(place) => esc(&place.display_name()),
-        None => r#"<span class="muted">not given</span>"#.to_string(),
+        Some(place) => esc(&place.display_name_in(lang)),
+        None => format!(r#"<span class="muted">{}</span>"#, tr(lang, "not given")),
     }
 }
 
 /// The page with the list of students.
-pub fn students(list: &[Person]) -> String {
+pub fn students(lang: Lang, list: &[Person]) -> String {
+    let t = |s: &'static str| tr(lang, s);
     let mut rows = String::new();
     for s in list {
         rows += &format!(
             r#"<tr><td><a href="/students/{id}">{name}</a></td><td>{place}</td></tr>"#,
             id = s.id,
             name = esc(&s.display_name()),
-            place = birth_place_text(s)
+            place = birth_place_text(lang, s)
         );
     }
     if list.is_empty() {
-        rows = r#"<tr><td colspan="2" class="muted">There are no students. Add some names below.</td></tr>"#.into();
+        rows = format!(
+            r#"<tr><td colspan="2" class="muted">{}</td></tr>"#,
+            t("There are no students. Add some names below.")
+        );
     }
     page(
-        "Students",
+        lang,
+        t("Students"),
         &format!(
-            r#"<h1>Students</h1>
-<div class="card scroll"><table><tr><th>First name</th><th>Birth place</th></tr>{rows}</table></div>
-<div class="card"><h2>Add students</h2>
+            r#"<h1>{students}</h1>
+<div class="card scroll"><table><tr><th>{first}</th><th>{birth}</th></tr>{rows}</table></div>
+<div class="card"><h2>{add_students}</h2>
 <form method="post" action="/students">
-<p class="muted">Write one first name on each line. Do not write family names.</p>
+<p class="muted">{one_name}</p>
 <textarea name="names" rows="4" placeholder="Ana&#10;Luis"></textarea>
-<p><button>Add</button></p></form></div>"#
+<p><button>{add}</button></p></form></div>"#,
+            students = t("Students"),
+            first = t("First name"),
+            birth = t("Birth place"),
+            add_students = t("Add students"),
+            one_name = t("Write one first name on each line. Do not write family names."),
+            add = t("Add"),
         ),
     )
 }
 
 /// The page of one student, with the family.
-pub fn student(student: &Person, relatives: &[Relative]) -> String {
+pub fn student(lang: Lang, student: &Person, relatives: &[Relative]) -> String {
+    let t = |s: &'static str| tr(lang, s);
     let back = &student.id;
     let mut rows = String::new();
     for r in relatives {
@@ -172,51 +238,78 @@ pub fn student(student: &Person, relatives: &[Relative]) -> String {
         rows += &format!(
             r#"<tr><td>{relation}</td>
 <td><form class="inline" method="post" action="/people/{id}/name"><input type="hidden" name="back" value="{back}">
-<input name="name" value="{name}" placeholder="(no name)" size="10"> <button class="plain">Save</button></form></td>
-<td>{place} <a href="/people/{id}/birthplace?back={back}">change</a></td>
-<td><form class="inline" method="post" action="/people/{id}/delete" onsubmit="return confirm('Remove this person?')">
-<input type="hidden" name="back" value="{back}"><button class="danger">Remove</button></form></td></tr>"#,
-            relation = esc(&r.relation.label()),
+<input name="name" value="{name}" placeholder="{no_name}" size="10"> <button class="plain">{save}</button></form></td>
+<td>{place} <a href="/people/{id}/birthplace?back={back}">{change}</a></td>
+<td><form class="inline" method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm}')">
+<input type="hidden" name="back" value="{back}"><button class="danger">{remove}</button></form></td></tr>"#,
+            relation = esc(&r.relation.label_in(lang)),
             id = p.id,
             name = esc(p.name.as_deref().unwrap_or("")),
-            place = birth_place_text(p),
+            place = birth_place_text(lang, p),
+            no_name = t("(no name)"),
+            save = t("Save"),
+            change = t("change"),
+            confirm = t("Remove this person?"),
+            remove = t("Remove"),
         );
     }
     if relatives.is_empty() {
-        rows = r#"<tr><td colspan="4" class="muted">No family data. This is fine.</td></tr>"#.into();
+        rows = format!(
+            r#"<tr><td colspan="4" class="muted">{}</td></tr>"#,
+            t("No family data. This is fine.")
+        );
     }
     let mut options = String::new();
     for relation in Relation::all() {
         options += &format!(
             r#"<option value="{}">{}</option>"#,
             relation.key(),
-            esc(&relation.label())
+            esc(&relation.label_in(lang))
         );
     }
     let name = esc(&student.display_name());
     page(
+        lang,
         &student.display_name(),
         &format!(
-            r#"<p><a href="/students">&larr; All students</a></p>
+            r#"<p><a href="/students">&larr; {all}</a></p>
 <h1>{name}</h1>
-<p><a href="/students/{id}/graph">See the family graph (rudof)</a></p>
-<div class="card"><p>Birth place: {place} <a href="/people/{id}/birthplace?back={id}">change</a></p>
+<p><a href="/students/{id}/graph">{see_graph}</a></p>
+<div class="card"><p>{birth}: {place} <a href="/people/{id}/birthplace?back={id}">{change}</a></p>
 <form class="row" method="post" action="/people/{id}/name"><input type="hidden" name="back" value="{id}">
-<label>First name <input name="name" value="{name}" size="12"></label><button class="plain">Save</button></form></div>
-<div class="card"><h2>Family</h2>
-<p class="muted">All family data is voluntary. Add only what the student wants to share.</p>
-<div class="scroll"><table><tr><th>Relation</th><th>First name</th><th>Birth place</th><th></th></tr>{rows}</table></div></div>
-<div class="card"><h2>Add a relative</h2>
+<label>{first} <input name="name" value="{name}" size="12"></label><button class="plain">{save}</button></form></div>
+<div class="card"><h2>{family}</h2>
+<p class="muted">{voluntary}</p>
+<div class="scroll"><table><tr><th>{relation}</th><th>{first}</th><th>{birth}</th><th></th></tr>{rows}</table></div></div>
+<div class="card"><h2>{add_relative}</h2>
 <form class="row" method="post" action="/students/{id}/relatives">
 <select name="relation">{options}</select>
-<input name="name" placeholder="First name (optional)">
-<button>Add</button></form>
-<p class="muted">If you add a grandparent, uncle or aunt, we also add the parent on that side. The parent can have no name.</p></div>
-<div class="card"><h2>Remove</h2>
-<form method="post" action="/people/{id}/delete" onsubmit="return confirm('Remove the student and all the family data?')">
-<input type="hidden" name="back" value=""><button class="danger">Remove this student and all the family data</button></form></div>"#,
+<input name="name" placeholder="{first_optional}">
+<button>{add}</button></form>
+<p class="muted">{side_note}</p></div>
+<div class="card"><h2>{remove}</h2>
+<form method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm_all}')">
+<input type="hidden" name="back" value=""><button class="danger">{remove_all}</button></form></div>"#,
             id = student.id,
-            place = birth_place_text(student),
+            place = birth_place_text(lang, student),
+            all = t("All students"),
+            see_graph = t("See the family graph (rudof)"),
+            birth = t("Birth place"),
+            change = t("change"),
+            first = t("First name"),
+            save = t("Save"),
+            family = t("Family"),
+            voluntary = t("All family data is voluntary. Add only what the student wants to share."),
+            relation = t("Relation"),
+            add_relative = t("Add a relative"),
+            first_optional = t("First name (optional)"),
+            add = t("Add"),
+            side_note = t(
+                "If you add a grandparent, uncle or aunt, we also add the parent on that side. The parent can have no name."
+            ),
+            remove = t("Remove"),
+            confirm_all = t("Remove the student and all the family data?"),
+            remove_all = t("Remove this student and all the family data"),
         ),
     )
 }
@@ -224,6 +317,7 @@ pub fn student(student: &Person, relatives: &[Relative]) -> String {
 /// The page with the neighbourhood graph of a student.
 /// rudof draws the diagram in the frame.
 pub fn neighbourhood(
+    lang: Lang,
     student: &Person,
     depth: usize,
     details: bool,
@@ -231,6 +325,7 @@ pub fn neighbourhood(
     turtle: &str,
     ms: u64,
 ) -> String {
+    let t = |s: &'static str| tr(lang, s);
     let id = &student.id;
     let option = |value: &str, label: &str, selected: bool| {
         let selected = if selected { " selected" } else { "" };
@@ -241,19 +336,19 @@ pub fn neighbourhood(
         .collect();
     let engines: String = Engine::all()
         .iter()
-        .map(|e| option(e.key(), e.label(), *e == options.engine))
+        .map(|e| option(e.key(), t(e.label()), *e == options.engine))
         .collect();
     let layouts: String = viz::LAYOUTS
         .iter()
-        .map(|l| option(&l.to_string(), viz::layout_label(*l), *l == options.layout))
+        .map(|l| option(&l.to_string(), t(viz::layout_label(*l)), *l == options.layout))
         .collect();
-    let mut edges = option("", "Default", options.edges.is_none());
+    let mut edges = option("", t("Default"), options.edges.is_none());
     for e in viz::EDGE_SHAPES {
         let name = e.to_string();
         edges += &option(&name, &name, Some(e) == options.edges);
     }
-    let directions = option("top_to_bottom", "Top to bottom", !options.left_to_right)
-        + &option("left_to_right", "Left to right", options.left_to_right);
+    let directions = option("top_to_bottom", t("Top to bottom"), !options.left_to_right)
+        + &option("left_to_right", t("Left to right"), options.left_to_right);
     let spacing = options.spacing.map(|s| s.to_string()).unwrap_or_default();
     let checked = |on: bool| if on { " checked" } else { "" };
     let mut query = format!("depth={depth}&{}", options.to_query());
@@ -264,58 +359,90 @@ pub fn neighbourhood(
         .lines()
         .filter(|l| l.ends_with(" .") && !l.starts_with('@'))
         .count();
+    let name = esc(&student.display_name());
     page(
-        &format!("Graph of {}", student.display_name()),
+        lang,
+        &trf(lang, "Graph of {name}", &[("name", &student.display_name())]),
         &format!(
-            r#"<p><a href="/students/{id}">&larr; Back to {name}</a></p>
-<h1>Family graph of {name}</h1>
+            r#"<p><a href="/students/{id}">&larr; {back}</a></p>
+<h1>{title}</h1>
 <div class="card">
 <form method="get" action="/students/{id}/graph">
 <div class="row">
-<label>Depth <select name="depth">{depths}</select></label>
-<label>Drawing <select name="engine">{engines}</select></label>
-<label>Layout <select name="layout">{layouts}</select></label>
+<label>{depth_l} <select name="depth">{depths}</select></label>
+<label>{drawing_l} <select name="engine">{engines}</select></label>
+<label>{layout_l} <select name="layout">{layouts}</select></label>
 </div>
 <div class="row" style="margin-top:8px">
-<label>Lines <select name="edges">{edges}</select></label>
-<label>Direction <select name="direction">{directions}</select></label>
-<label>Spacing <input name="spacing" type="number" min="10" max="200" step="10" value="{spacing}" placeholder="40" style="width:6em"></label>
+<label>{lines_l} <select name="edges">{edges}</select></label>
+<label>{direction_l} <select name="direction">{directions}</select></label>
+<label>{spacing_l} <input name="spacing" type="number" min="10" max="200" step="10" value="{spacing}" placeholder="40" style="width:6em"></label>
 </div>
 <div class="row" style="margin-top:8px">
 <input type="hidden" name="physics_set" value="1">
-<label><input type="checkbox" name="physics"{physics}> Physics (D3: other nodes move when you drag a node)</label>
-<label><input type="checkbox" name="details"{details_checked}> Show details (types, genders, descriptions, Spanish names)</label>
-<button>Show</button>
+<label><input type="checkbox" name="physics"{physics}> {physics_l}</label>
+<label><input type="checkbox" name="details"{details_checked}> {details_l}</label>
+<button>{show}</button>
 </div></form>
-<p class="muted">Depth 1: parents, children, siblings and birth place. Depth 2: grandparents, uncles and aunts. Depth 3: their birth places.</p>
-<p class="muted">The layouts Layered, Circular and Radial use Graphviz in the browser. Direction applies to Force and Layered.</p>
-<p class="muted">rudof found {triples} triples in {time}. {interaction}</p>
-<iframe class="diagram" src="/students/{id}/graph.html?{query}" title="Family graph"></iframe>
-<p><a href="/students/{id}/graph.html?{query}" target="_blank">Open the diagram in a new tab</a></p>
+<p class="muted">{depth_note}</p>
+<p class="muted">{layout_note}</p>
+<p class="muted">{found} {interaction}</p>
+<iframe class="diagram" src="/students/{id}/graph.html?{query}" title="{family_graph}"></iframe>
+<p><a href="/students/{id}/graph.html?{query}" target="_blank">{open_tab}</a></p>
 </div>
-<div class="card"><h2>The triples (Turtle)</h2><pre>{turtle}</pre></div>"#,
-            name = esc(&student.display_name()),
+<div class="card"><h2>{triples_title}</h2><pre>{turtle}</pre></div>"#,
+            back = trf(lang, "Back to {name}", &[("name", &name)]),
+            title = trf(lang, "Family graph of {name}", &[("name", &name)]),
+            depth_l = t("Depth"),
+            drawing_l = t("Drawing"),
+            layout_l = t("Layout"),
+            lines_l = t("Lines"),
+            direction_l = t("Direction"),
+            spacing_l = t("Spacing"),
+            physics_l = t("Physics (D3: other nodes move when you drag a node)"),
+            details_l = t("Show details (types, genders, descriptions, Spanish names)"),
+            show = t("Show"),
+            depth_note = t(
+                "Depth 1: parents, children, siblings and birth place. Depth 2: grandparents, uncles and aunts. Depth 3: their birth places."
+            ),
+            layout_note = t(
+                "The layouts Layered, Circular and Radial use Graphviz in the browser. Direction applies to Force and Layered."
+            ),
+            found = trf(
+                lang,
+                "rudof found {triples} triples in {time}.",
+                &[("triples", &triples.to_string()), ("time", &seconds(ms))]
+            ),
             physics = checked(options.physics),
             details_checked = checked(details),
             interaction = if options.engine == Engine::GraphvizSvg {
-                "The picture is static. It needs Graphviz on the server, but no Internet."
+                t("The picture is static. It needs Graphviz on the server, but no Internet.")
             } else {
-                "You can move the nodes and zoom."
+                t("You can move the nodes and zoom.")
             },
-            time = seconds(ms),
+            family_graph = t("Family graph"),
+            open_tab = t("Open the diagram in a new tab"),
+            triples_title = t("The triples (Turtle)"),
             turtle = esc(turtle),
         ),
     )
 }
 
 /// The page to find a birth place in Wikidata.
-pub fn birth_place(person: &Person, back: &str, query: &str, found: Option<Result<&[Candidate], &str>>) -> String {
+pub fn birth_place(
+    lang: Lang,
+    person: &Person,
+    back: &str,
+    query: &str,
+    found: Option<Result<&[Candidate], &str>>,
+) -> String {
+    let t = |s: &'static str| tr(lang, s);
     let id = &person.id;
     let mut results = String::new();
     match found {
         None => {}
-        Some(Err(message)) => results += &format!(r#"<p class="error">{}</p>"#, esc(message)),
-        Some(Ok([])) => results += "<p>Wikidata has no place with this name.</p>",
+        Some(Err(message)) => results += &format!(r#"<p class="error">{}</p>"#, esc(&tr_dynamic(lang, message))),
+        Some(Ok([])) => results += &format!("<p>{}</p>", t("Wikidata has no place with this name.")),
         Some(Ok(candidates)) => {
             results += &format!(
                 r#"<form method="post" action="/people/{id}/birthplace"><input type="hidden" name="back" value="{back}">"#
@@ -329,7 +456,7 @@ pub fn birth_place(person: &Person, back: &str, query: &str, found: Option<Resul
                     desc = esc(&c.description),
                 );
             }
-            results += "<button>Use this place</button></form>";
+            results += &format!("<button>{}</button></form>", t("Use this place"));
         }
     }
     let keep_text = if query.trim().is_empty() {
@@ -337,28 +464,35 @@ pub fn birth_place(person: &Person, back: &str, query: &str, found: Option<Resul
     } else {
         format!(
             r#"<form method="post" action="/people/{id}/birthplace"><input type="hidden" name="back" value="{back}">
-<input type="hidden" name="local" value="{q}"><button class="plain">Keep "{q}" as text only (no Wikidata link)</button></form>"#,
-            q = esc(query)
+<input type="hidden" name="local" value="{q}"><button class="plain">{keep}</button></form>"#,
+            q = esc(query),
+            keep = trf(
+                lang,
+                "Keep '{q}' as text only (no Wikidata link)",
+                &[("q", &esc(query))]
+            ),
         )
     };
     let clear = if person.birth_place.is_some() {
         format!(
-            r#"<form method="post" action="/people/{id}/birthplace/clear"><input type="hidden" name="back" value="{back}"><button class="danger">Remove the birth place</button></form>"#
+            r#"<form method="post" action="/people/{id}/birthplace/clear"><input type="hidden" name="back" value="{back}"><button class="danger">{}</button></form>"#,
+            t("Remove the birth place")
         )
     } else {
         String::new()
     };
     page(
-        "Birth place",
+        lang,
+        t("Birth place"),
         &format!(
-            r#"<p><a href="/students/{back}">&larr; Back</a></p>
-<h1>Birth place of {name}</h1>
+            r#"<p><a href="/students/{back}">&larr; {back_l}</a></p>
+<h1>{title}</h1>
 <div class="card"><form class="row" method="get" action="/people/{id}/birthplace">
 <input type="hidden" name="back" value="{back}">
-<input name="q" id="placeInput" value="{q}" placeholder="City, town or country" autocomplete="off" autofocus> <button>Search in Wikidata</button></form>
+<input name="q" id="placeInput" value="{q}" placeholder="{placeholder}" autocomplete="off" autofocus> <button>{search}</button></form>
 <ul class="suggest" id="suggest" aria-live="polite"></ul>
 <form method="post" action="/people/{id}/birthplace" id="pick"><input type="hidden" name="back" value="{back}"><input type="hidden" name="qid" id="pickQid"></form>
-<p class="muted">Start to type: Wikidata suggests places. We link the place to Wikidata. Then the chat can use more facts about it.</p>
+<p class="muted">{hint}</p>
 {results}</div>
 <script>
 (function () {{
@@ -381,7 +515,7 @@ pub fn birth_place(person: &Person, back: &str, query: &str, found: Option<Resul
     if (text.length < 2) {{ show([]); return; }}
     timer = setTimeout(function () {{
       last = text;
-      fetch('/places/suggest?q=' + encodeURIComponent(text))
+      fetch('/places/suggest?lang={code}&q=' + encodeURIComponent(text))
         .then(function (r) {{ return r.ok ? r.json() : []; }})
         .then(function (items) {{ if (text === last) {{ show(items); }} }})
         .catch(function () {{ show([]); }});
@@ -390,16 +524,23 @@ pub fn birth_place(person: &Person, back: &str, query: &str, found: Option<Resul
 }})();
 </script>
 <div class="card">{keep_text}{clear}</div>"#,
-            name = esc(&person.display_name()),
             q = esc(query),
+            back_l = t("Back"),
+            title = trf(lang, "Birth place of {name}", &[("name", &esc(&person.display_name()))]),
+            placeholder = t("City, town or country"),
+            search = t("Search in Wikidata"),
+            hint = t(
+                "Start to type: Wikidata suggests places. We link the place to Wikidata. Then the chat can use more facts about it."
+            ),
+            code = lang.code(),
         ),
     )
 }
 
 /// Show a query result as an HTML table.
-pub fn table(t: &Table) -> String {
+pub fn table(lang: Lang, t: &Table) -> String {
     if t.rows.is_empty() {
-        return r#"<p class="muted">No results.</p>"#.into();
+        return format!(r#"<p class="muted">{}</p>"#, tr(lang, "No results."));
     }
     let head: String = t.columns.iter().map(|c| format!("<th>{}</th>", esc(c))).collect();
     let body: String = t
@@ -415,17 +556,19 @@ pub fn table(t: &Table) -> String {
     format!(r#"<div class="scroll"><table><tr>{head}</tr>{body}</table></div>"#)
 }
 
+/// The examples of the chat page, in English. We translate them for the page.
 const EXAMPLES: [&str; 6] = [
     "Who was born in Spain?",
-    "¿Qué estudiantes tienen abuelos nacidos en otro país?",
+    "Which students have grandparents born in another country?",
     "How many students were born in each country?",
-    "¿Dónde nacieron las madres de los estudiantes?",
+    "Where were the mothers of the students born?",
     "Which student has the biggest family in the graph?",
     "Tell me something interesting about the birth places of the grandparents.",
 ];
 
 /// The chat page.
-pub fn chat(turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
+pub fn chat(lang: Lang, turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
+    let t = |s: &'static str| tr(lang, s);
     let mut body = String::new();
     for turn in turns {
         body += &format!(
@@ -433,45 +576,50 @@ pub fn chat(turns: &[Turn], llm_name: &str, error: Option<&str>) -> String {
             esc(&turn.question),
             esc(&turn.answer)
         );
-        body += &times(turn);
-        body += &trace(turn);
+        body += &times(lang, turn);
+        body += &trace(lang, turn);
     }
     if turns.is_empty() {
-        body = r#"<p class="muted">No questions yet. Try one of the examples.</p>"#.into();
+        body = format!(
+            r#"<p class="muted">{}</p>"#,
+            t("No questions yet. Try one of the examples.")
+        );
     }
     if let Some(e) = error {
-        body += &format!(r#"<p class="error">{}</p>"#, esc(e));
+        let message = trf(lang, "The question failed: {error}", &[("error", e)]);
+        body += &format!(r#"<p class="error">{}</p>"#, esc(&message));
     }
     let examples: String = EXAMPLES
         .iter()
         .map(|e| {
             format!(
                 r#"<button type="button" class="plain" onclick="fill(this)">{}</button>"#,
-                esc(e)
+                esc(tr(lang, e))
             )
         })
         .collect();
     page(
-        "Chat",
+        lang,
+        t("Chat"),
         &format!(
-            r#"<h1>Chat</h1>
-<p class="muted">Ask in English or Spanish. LLM: {llm}. Open "How I found this" to see the steps.</p>
-<p class="muted"><label><input type="checkbox" id="showTimes"> Show where the time goes</label></p>
+            r#"<h1>{chat}</h1>
+<p class="muted">{intro}</p>
+<p class="muted"><label><input type="checkbox" id="showTimes"> {show_times}</label></p>
 <div class="card">{body}</div>
 <div class="card">
 <form id="ask" method="post" action="/chat">
-<textarea name="question" id="question" rows="2" placeholder="Write a question" required></textarea>
-<p class="row"><label>Method <select name="mode" id="mode">{modes}</select></label></p>
-<p class="row"><button id="send">Send</button><span id="wait" class="muted"></span></p></form>
-<div class="examples muted">Examples: {examples}</div>
-<form method="post" action="/chat/reset"><p><button class="plain">New conversation</button></p></form>
+<textarea name="question" id="question" rows="2" placeholder="{write}" required></textarea>
+<p class="row"><label>{method} <select name="mode" id="mode">{modes}</select></label></p>
+<p class="row"><button id="send">{send}</button><span id="wait" class="muted"></span></p></form>
+<div class="examples muted">{examples_l} {examples}</div>
+<form method="post" action="/chat/reset"><p><button class="plain">{new}</button></p></form>
 </div>
 <script>
 function fill(b) {{ document.getElementById('question').value = b.textContent; document.getElementById('question').focus(); }}
 document.getElementById('ask').addEventListener('submit', function () {{
   document.getElementById('send').disabled = true;
   var start = Date.now(), wait = document.getElementById('wait');
-  var tick = function () {{ wait.textContent = 'Working... ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }};
+  var tick = function () {{ wait.textContent = '{working} ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }};
   tick(); setInterval(tick, 100);
 }});
 var showTimes = document.getElementById('showTimes');
@@ -490,17 +638,29 @@ document.getElementById('question').addEventListener('keydown', function (e) {{
 }});
 window.scrollTo(0, document.body.scrollHeight);
 </script>"#,
-            llm = esc(llm_name),
+            chat = t("Chat"),
+            intro = esc(&trf(
+                lang,
+                "Ask in English or Spanish. LLM: {llm}. Open 'How I found this' to see the steps.",
+                &[("llm", llm_name)]
+            )),
+            show_times = t("Show where the time goes"),
+            write = t("Write a question"),
+            method = t("Method"),
+            send = t("Send"),
+            examples_l = t("Examples:"),
+            new = t("New conversation"),
+            working = t("Working..."),
             modes = Mode::all()
                 .iter()
-                .map(|m| format!(r#"<option value="{}">{}</option>"#, m.key(), esc(m.label())))
+                .map(|m| format!(r#"<option value="{}">{}</option>"#, m.key(), esc(t(m.label()))))
                 .collect::<String>(),
         ),
     )
 }
 
 /// The time of each step, with a bar for each step.
-fn times(turn: &Turn) -> String {
+fn times(lang: Lang, turn: &Turn) -> String {
     let t = &turn.trace;
     let total = t.total_ms.max(1);
     let mut rows = String::new();
@@ -508,60 +668,85 @@ fn times(turn: &Turn) -> String {
         let percent = (step.ms * 100 / total).min(100);
         rows += &format!(
             r#"<tr><td>{}</td><td class="num">{}</td><td class="barcell"><div class="bar" style="width:{percent}%"></div></td><td class="muted">{}</td></tr>"#,
-            esc(&step.step),
+            esc(&tr_dynamic(lang, &step.step)),
             seconds(step.ms),
             esc(&step.detail)
         );
     }
     format!(
-        r#"<details class="times"><summary>Time: {} (LLM: {})</summary><div class="scroll"><table>
-<tr><th>Step</th><th>Time</th><th></th><th>Detail</th></tr>{rows}</table></div></details>"#,
-        seconds(t.total_ms),
-        seconds(t.llm_ms())
+        r#"<details class="times"><summary>{summary}</summary><div class="scroll"><table>
+<tr><th>{step}</th><th>{time}</th><th></th><th>{detail}</th></tr>{rows}</table></div></details>"#,
+        summary = trf(
+            lang,
+            "Time: {total} (LLM: {llm})",
+            &[("total", &seconds(t.total_ms)), ("llm", &seconds(t.llm_ms()))]
+        ),
+        step = tr(lang, "Step"),
+        time = tr(lang, "Time"),
+        detail = tr(lang, "Detail"),
     )
 }
 
-fn trace(turn: &Turn) -> String {
+fn trace(lang: Lang, turn: &Turn) -> String {
     let t = &turn.trace;
-    let mut out = String::from("<details><summary>How I found this</summary>");
+    let p = |text: &str| format!("<p>{text}</p>");
+    let mut out = format!("<details><summary>{}</summary>", tr(lang, "How I found this"));
+    let llm = format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
     if t.mode == Mode::Facts {
-        out += "<p>Fast method: the LLM got all the class facts as text. There was no SPARQL query and no Wikidata call.</p>";
-        out += &format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
-        return out;
+        out += &p(tr(
+            lang,
+            "Fast method: the LLM got all the class facts as text. There was no SPARQL query and no Wikidata call.",
+        ));
+        return out + &llm;
     }
     if t.mode == Mode::Verified {
-        out += "<p>Strict method: the LLM got all the class facts as text. It listed the facts of its answer. The code checked each fact with Wikidata.</p>";
-        out += &checks(turn);
-        out += &format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
-        return out;
+        out += &p(tr(
+            lang,
+            "Strict method: the LLM got all the class facts as text. It listed the facts of its answer. The code checked each fact with Wikidata.",
+        ));
+        out += &checks(lang, turn);
+        return out + &llm;
     }
     match &t.sparql {
-        Some(q) => out += &format!("<p>1. The LLM wrote this SPARQL query:</p><pre>{}</pre>", esc(q)),
-        None => out += "<p>1. The LLM decided that the question needs no class data.</p>",
+        Some(q) => {
+            out += &format!(
+                "{}<pre>{}</pre>",
+                p(tr(lang, "1. The LLM wrote this SPARQL query:")),
+                esc(q)
+            )
+        }
+        None => out += &p(tr(lang, "1. The LLM decided that the question needs no class data.")),
     }
     if let Some(tab) = &t.table {
-        out += &format!("<p>2. The class graph gave {} rows:</p>{}", tab.rows.len(), table(tab));
+        let n = tab.rows.len().to_string();
+        out += &p(&trf(lang, "2. The class graph gave {n} rows:", &[("n", &n)]));
+        out += &table(lang, tab);
     }
     if !t.wikidata.is_empty() {
         let facts: String = t.wikidata.iter().map(|f| format!("<li>{}</li>", esc(f))).collect();
-        out += &format!("<p>3. Facts from Wikidata:</p><ul>{facts}</ul>");
+        out += &format!("{}<ul>{facts}</ul>", p(tr(lang, "3. Facts from Wikidata:")));
     }
     if t.used_backup {
-        out += "<p>4. The query gave no rows. The LLM also got all the class facts as text.</p>";
+        out += &p(tr(
+            lang,
+            "4. The query gave no rows. The LLM also got all the class facts as text.",
+        ));
     }
     for e in &t.errors {
         out += &format!(r#"<p class="error">{}</p>"#, esc(e));
     }
-    out += &format!(r#"<p class="muted">LLM: {}</p></details>"#, esc(&t.llm));
-    out
+    out + &llm
 }
 
 /// The table of the checks (verified mode).
-fn checks(turn: &Turn) -> String {
+fn checks(lang: Lang, turn: &Turn) -> String {
     let t = &turn.trace;
     let mut out = String::new();
     if t.checks.is_empty() {
-        out += r#"<p class="muted">The answer had no facts about birth places to check.</p>"#;
+        out += &format!(
+            r#"<p class="muted">{}</p>"#,
+            tr(lang, "The answer had no facts about birth places to check.")
+        );
     } else {
         let rows: String = t
             .checks
@@ -574,19 +759,26 @@ fn checks(turn: &Turn) -> String {
                 };
                 format!(
                     r#"<tr><td class="verdict {class}">{}</td><td>{}</td><td class="muted">{}</td></tr>"#,
-                    c.verdict.label(),
-                    esc(&c.claim.text()),
-                    esc(&c.evidence)
+                    c.verdict.label_in(lang),
+                    esc(&c.claim.text_in(lang)),
+                    esc(&c.evidence(lang))
                 )
             })
             .collect();
         out += &format!(
-            r#"<div class="scroll"><table><tr><th>Check</th><th>Claim</th><th>Evidence</th></tr>{rows}</table></div>"#
+            r#"<div class="scroll"><table><tr><th>{}</th><th>{}</th><th>{}</th></tr>{rows}</table></div>"#,
+            tr(lang, "Check"),
+            tr(lang, "Claim"),
+            tr(lang, "Evidence"),
         );
     }
     if let Some(first) = &t.first_answer {
         out += &format!(
-            r#"<p>Some facts were wrong. The LLM wrote the answer again. This was the first answer:</p><div class="a muted">{}</div>"#,
+            r#"<p>{}</p><div class="a muted">{}</div>"#,
+            tr(
+                lang,
+                "Some facts were wrong. The LLM wrote the answer again. This was the first answer:"
+            ),
             esc(first)
         );
     }
@@ -594,7 +786,7 @@ fn checks(turn: &Turn) -> String {
 }
 
 /// One answer for the compare page: the answer, the time and the steps.
-pub fn answer_block(turn: &Turn) -> String {
+pub fn answer_block(lang: Lang, turn: &Turn) -> String {
     let badge = if turn.trace.mode == Mode::Verified {
         let wrong = turn.trace.checks.iter().filter(|c| c.verdict == Verdict::Wrong).count();
         let ok = turn
@@ -603,16 +795,21 @@ pub fn answer_block(turn: &Turn) -> String {
             .iter()
             .filter(|c| c.verdict == Verdict::Verified)
             .count();
-        format!(r#"<p class="muted">Checks: {ok} verified, {wrong} wrong.</p>"#)
+        let text = trf(
+            lang,
+            "Checks: {ok} verified, {wrong} wrong.",
+            &[("ok", &ok.to_string()), ("wrong", &wrong.to_string())],
+        );
+        format!(r#"<p class="muted">{text}</p>"#)
     } else {
         String::new()
     };
     format!(
-        r#"<div class="a">{}</div><p class="muted">Time: {}</p>{badge}{}{}"#,
+        r#"<div class="a">{}</div><p class="muted">{}</p>{badge}{}{}"#,
         esc(&turn.answer),
-        seconds(turn.trace.total_ms),
-        times(turn),
-        trace(turn)
+        trf(lang, "Time: {total}", &[("total", &seconds(turn.trace.total_ms))]),
+        times(lang, turn),
+        trace(lang, turn)
     )
 }
 
@@ -629,23 +826,27 @@ const COMPARE_EXAMPLES: [(&str, &str); 3] = [
 ];
 
 /// The compare page: two questions side by side.
-pub fn compare(llm_name: &str) -> String {
+pub fn compare(lang: Lang, llm_name: &str) -> String {
+    let t = |s: &'static str| tr(lang, s);
     let modes = |selected: Mode| {
         Mode::all()
             .iter()
             .map(|m| {
                 let sel = if *m == selected { " selected" } else { "" };
-                format!(r#"<option value="{}"{sel}>{}</option>"#, m.key(), esc(m.label()))
+                format!(r#"<option value="{}"{sel}>{}</option>"#, m.key(), esc(t(m.label())))
             })
             .collect::<String>()
     };
     let panel = |side: &str, mode: Mode| {
         format!(
             r#"<div class="card"><h2>{side}</h2>
-<textarea id="q{side}" rows="3" placeholder="Write the question in one way"></textarea>
-<p><label>Method <select id="m{side}">{modes}</select></label></p>
-<div id="out{side}" class="muted">No answer yet.</div></div>"#,
-            modes = modes(mode)
+<textarea id="q{side}" rows="3" placeholder="{placeholder}"></textarea>
+<p><label>{method} <select id="m{side}">{modes}</select></label></p>
+<div id="out{side}" class="muted">{no_answer}</div></div>"#,
+            modes = modes(mode),
+            placeholder = t("Write the question in one way"),
+            method = t("Method"),
+            no_answer = t("No answer yet."),
         )
     };
     let examples: String = COMPARE_EXAMPLES
@@ -659,16 +860,17 @@ pub fn compare(llm_name: &str) -> String {
         })
         .collect();
     page(
-        "Compare",
+        lang,
+        t("Compare"),
         &format!(
-            r#"<h1>Compare two questions</h1>
-<p class="muted">Ask the same question in two ways, or with two methods. LLM: {llm}.</p>
-<p class="muted">The two questions start at the same time. Ollama answers them in parallel only with <code>OLLAMA_NUM_PARALLEL=2</code>.</p>
-<div class="card"><div class="row"><button id="askBoth">Ask both</button>
-<button type="button" class="plain" id="copy">Copy A to B</button>
-<button type="button" class="plain" id="sameQ">Same question, other method</button>
+            r#"<h1>{title}</h1>
+<p class="muted">{intro}</p>
+<p class="muted">{parallel}</p>
+<div class="card"><div class="row"><button id="askBoth">{ask_both}</button>
+<button type="button" class="plain" id="copy">{copy}</button>
+<button type="button" class="plain" id="sameQ">{same}</button>
 <span id="wait" class="muted"></span></div>
-<div class="examples muted">Examples: {examples}</div></div>
+<div class="examples muted">{examples_l} {examples}</div></div>
 <div class="compare">{a}{b}</div>
 <script>
 function pair(b) {{ document.getElementById('qA').value = b.dataset.a; document.getElementById('qB').value = b.dataset.b; }}
@@ -680,12 +882,12 @@ document.getElementById('sameQ').onclick = function () {{
 }};
 function askOne(side) {{
   var q = document.getElementById('q' + side).value.trim(), out = document.getElementById('out' + side);
-  if (!q) {{ out.textContent = 'No question.'; return Promise.resolve(); }}
+  if (!q) {{ out.textContent = '{no_question}'; return Promise.resolve(); }}
   var start = Date.now();
-  out.textContent = 'Working...';
-  var timer = setInterval(function () {{ out.textContent = 'Working... ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }}, 100);
+  out.textContent = '{working}';
+  var timer = setInterval(function () {{ out.textContent = '{working} ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }}, 100);
   var body = new URLSearchParams({{ question: q, mode: document.getElementById('m' + side).value }});
-  return fetch('/compare/ask', {{ method: 'POST', body: body }})
+  return fetch('/compare/ask?lang={code}', {{ method: 'POST', body: body }})
     .then(function (r) {{ return r.text().then(function (t) {{ return {{ ok: r.ok, text: t }}; }}); }})
     .then(function (r) {{
       clearInterval(timer);
@@ -693,18 +895,37 @@ function askOne(side) {{
       out.innerHTML = r.ok ? r.text : '<p class="error"></p>';
       if (!r.ok) {{ out.querySelector('.error').textContent = r.text; }}
     }})
-    .catch(function (e) {{ clearInterval(timer); out.textContent = 'Error: ' + e; }});
+    .catch(function (e) {{ clearInterval(timer); out.textContent = '{error_l} ' + e; }});
 }}
 document.getElementById('askBoth').onclick = function () {{
   var btn = this, wait = document.getElementById('wait'), start = Date.now();
   btn.disabled = true; wait.textContent = '';
   Promise.all([askOne('A'), askOne('B')]).then(function () {{
     btn.disabled = false;
-    wait.textContent = 'Both done in ' + ((Date.now() - start) / 1000).toFixed(1) + ' s.';
+    wait.textContent = '{both_done}'.replace('{{s}}', ((Date.now() - start) / 1000).toFixed(1));
   }});
 }};
 </script>"#,
-            llm = esc(llm_name),
+            title = t("Compare two questions"),
+            intro = esc(&trf(
+                lang,
+                "Ask the same question in two ways, or with two methods. LLM: {llm}.",
+                &[("llm", llm_name)]
+            )),
+            parallel = trf(
+                lang,
+                "The two questions start at the same time. Ollama answers them in parallel only with {var}.",
+                &[("var", "<code>OLLAMA_NUM_PARALLEL=2</code>")]
+            ),
+            ask_both = t("Ask both"),
+            copy = t("Copy A to B"),
+            same = t("Same question, other method"),
+            examples_l = t("Examples:"),
+            no_question = t("No question."),
+            working = t("Working..."),
+            error_l = t("Error:"),
+            both_done = t("Both done in {s} s."),
+            code = lang.code(),
             a = panel("A", Mode::Sparql),
             b = panel("B", Mode::Verified),
         ),
@@ -718,23 +939,33 @@ pub const DEFAULT_QUERY: &str = "SELECT ?student ?name ?placeName WHERE {
 ORDER BY ?name";
 
 /// The graph page: a SPARQL form and the Turtle data.
-pub fn graph(query: &str, result: Option<Result<&Table, &str>>, turtle: &str) -> String {
+pub fn graph(lang: Lang, query: &str, result: Option<Result<&Table, &str>>, turtle: &str) -> String {
+    let t = |s: &'static str| tr(lang, s);
     let result = match result {
         None => String::new(),
-        Some(Ok(t)) => table(t),
+        Some(Ok(tab)) => table(lang, tab),
         Some(Err(e)) => format!(r#"<p class="error">{}</p>"#, esc(e)),
     };
     page(
-        "Graph",
+        lang,
+        t("Graph"),
         &format!(
-            r#"<h1>The Knowledge Graph</h1>
-<div class="card"><h2>SPARQL query</h2>
-<p class="muted">The prefixes kg:, person:, place:, wd:, rdf: and rdfs: are ready to use. The query cannot change the data.</p>
+            r#"<h1>{title}</h1>
+<div class="card"><h2>{sparql}</h2>
+<p class="muted">{prefixes}</p>
 <form method="get" action="/graph"><textarea name="query" rows="7" spellcheck="false">{q}</textarea>
-<p><button>Run</button></p></form>{result}</div>
-<div class="card"><h2>All the data (Turtle)</h2><p><a href="/graph.ttl">Download the file</a></p><pre>{turtle}</pre></div>"#,
+<p><button>{run}</button></p></form>{result}</div>
+<div class="card"><h2>{all}</h2><p><a href="/graph.ttl">{download}</a></p><pre>{turtle}</pre></div>"#,
             q = esc(query),
-            turtle = esc(turtle)
+            turtle = esc(turtle),
+            title = t("The Knowledge Graph"),
+            sparql = t("SPARQL query"),
+            prefixes = t(
+                "The prefixes kg:, person:, place:, wd:, rdf: and rdfs: are ready to use. The query cannot change the data."
+            ),
+            run = t("Run"),
+            all = t("All the data (Turtle)"),
+            download = t("Download the file"),
         ),
     )
 }
@@ -753,10 +984,23 @@ mod tests {
 
     #[test]
     fn a_page_has_the_title_and_the_menu() {
-        let html = page("A < B", "<p>hi</p>");
+        let html = page(Lang::En, "A < B", "<p>hi</p>");
         assert!(html.contains("<title>A &lt; B</title>"));
         assert!(html.contains(r#"<a href="/chat">Chat</a>"#));
         assert!(html.contains("<p>hi</p>"));
+        assert!(html.contains(r#"<html lang="en">"#));
+        // The language button shows the other language.
+        assert!(html.contains(r#"href="/lang/es""#));
+        assert!(html.contains("Español"));
+    }
+
+    #[test]
+    fn a_spanish_page_has_spanish_texts() {
+        let html = page(Lang::Es, "x", "");
+        assert!(html.contains(r#"<html lang="es">"#));
+        assert!(html.contains(r#"<a href="/students">Estudiantes</a>"#));
+        assert!(html.contains(r#"href="/lang/en""#));
+        assert!(html.contains("<svg"));
     }
 
     #[test]
@@ -765,6 +1009,6 @@ mod tests {
             columns: vec!["x".into()],
             rows: vec![vec!["<i>".into()]],
         };
-        assert!(table(&t).contains("<td>&lt;i&gt;</td>"));
+        assert!(table(Lang::En, &t).contains("<td>&lt;i&gt;</td>"));
     }
 }

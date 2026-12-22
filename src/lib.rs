@@ -13,6 +13,7 @@ pub mod config;
 pub mod error;
 pub mod fakes;
 pub mod graph;
+pub mod i18n;
 pub mod llm;
 pub mod relation;
 pub mod viz;

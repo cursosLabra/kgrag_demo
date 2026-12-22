@@ -11,6 +11,7 @@
 
 use crate::error::Result;
 use crate::graph::{FamilyGraph, normalize};
+use crate::i18n::{Lang, tr, trf};
 use crate::wikidata::{Hierarchy, Place, PlaceService};
 
 /// Get the regions of the birth places that have none yet, and store them in the graph.
@@ -40,11 +41,20 @@ pub enum Claim {
 }
 
 impl Claim {
-    /// The claim as a short text.
+    /// The claim as a short text, in English. The LLM gets this text.
     pub fn text(&self) -> String {
+        self.text_in(Lang::En)
+    }
+
+    /// The claim as a short text, in a language.
+    pub fn text_in(&self, lang: Lang) -> String {
         match self {
-            Claim::Born { person, place } => format!("{person} was born in {place}"),
-            Claim::In { place, region } => format!("{place} is in {region}"),
+            Claim::Born { person, place } => trf(
+                lang,
+                "{person} was born in {place}",
+                &[("person", person), ("place", place)],
+            ),
+            Claim::In { place, region } => trf(lang, "{place} is in {region}", &[("place", place), ("region", region)]),
         }
     }
 }
@@ -62,20 +72,96 @@ pub enum Verdict {
 
 impl Verdict {
     pub fn label(self) -> &'static str {
+        self.label_in(Lang::En)
+    }
+
+    pub fn label_in(self, lang: Lang) -> &'static str {
         match self {
-            Verdict::Verified => "VERIFIED",
-            Verdict::Wrong => "WRONG",
-            Verdict::Unknown => "CANNOT CHECK",
+            Verdict::Verified => tr(lang, "VERIFIED"),
+            Verdict::Wrong => tr(lang, "WRONG"),
+            Verdict::Unknown => tr(lang, "CANNOT CHECK"),
+        }
+    }
+}
+
+/// One part of the evidence for a check. We keep data, not text.
+/// Thus the page can show the evidence in English or in Spanish.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fact {
+    /// The graph says that a person was born in a place.
+    BornIn { person: String, place: Place },
+    /// The larger places that contain a place.
+    Regions {
+        place: Place,
+        regions: Vec<Place>,
+        /// `true` if the regions come from the copy in the graph, not from Wikidata now.
+        stored: bool,
+    },
+    /// The place is not in this region.
+    NotIn(String),
+    /// The graph has no person with this name.
+    NoPerson(String),
+    /// The graph has no birth place for this person.
+    NoBirthPlace(String),
+    /// The graph has no place with this name.
+    NoPlace(String),
+}
+
+impl Fact {
+    /// The fact as a sentence, in a language.
+    pub fn text(&self, lang: Lang) -> String {
+        match self {
+            Fact::BornIn { person, place } => trf(
+                lang,
+                "{person} was born in {place}.",
+                &[("person", person), ("place", place.label_in(lang))],
+            ),
+            Fact::Regions { place, regions, stored } => {
+                let source = if *stored {
+                    tr(lang, "the stored copy of Wikidata")
+                } else {
+                    "Wikidata"
+                };
+                if regions.is_empty() {
+                    trf(
+                        lang,
+                        "{place} has no larger places in {source}.",
+                        &[("place", place.label_in(lang)), ("source", source)],
+                    )
+                } else {
+                    let list: Vec<&str> = regions.iter().map(|r| r.label_in(lang)).collect();
+                    trf(
+                        lang,
+                        "{place} is in: {list} ({source}).",
+                        &[
+                            ("place", place.label_in(lang)),
+                            ("list", &list.join(", ")),
+                            ("source", source),
+                        ],
+                    )
+                }
+            }
+            Fact::NotIn(region) => trf(lang, "It is not in {region}.", &[("region", region)]),
+            Fact::NoPerson(name) => trf(lang, "The graph has no person with the name {name}.", &[("name", name)]),
+            Fact::NoBirthPlace(name) => trf(lang, "The graph has no birth place for {name}.", &[("name", name)]),
+            Fact::NoPlace(name) => trf(lang, "The graph has no place with the name {name}.", &[("name", name)]),
         }
     }
 }
 
 /// A claim, the result of its check, and the reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Check {
     pub claim: Claim,
     pub verdict: Verdict,
-    pub evidence: String,
+    pub facts: Vec<Fact>,
+}
+
+impl Check {
+    /// The evidence as text, in a language.
+    pub fn evidence(&self, lang: Lang) -> String {
+        self.facts.iter().map(|f| f.text(lang)).collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// Split the text of the LLM into the answer and the claims.
@@ -120,8 +206,8 @@ pub fn split_claims(text: &str) -> (String, Vec<Claim>) {
 struct Chain {
     place: Place,
     ancestors: Vec<Place>,
-    /// Where the ancestors come from: "Wikidata" or "the stored copy of Wikidata".
-    source: &'static str,
+    /// `true` if the ancestors come from the copy in the graph.
+    stored: bool,
 }
 
 impl Chain {
@@ -132,12 +218,12 @@ impl Chain {
             .any(|p| p.names().iter().any(|n| normalize(n) == wanted))
     }
 
-    fn describe(&self) -> String {
-        if self.ancestors.is_empty() {
-            return format!("{} has no larger places in {}", self.place.label, self.source);
+    fn fact(&self) -> Fact {
+        Fact::Regions {
+            place: self.place.clone(),
+            regions: self.ancestors.clone(),
+            stored: self.stored,
         }
-        let names: Vec<&str> = self.ancestors.iter().map(|p| p.label.as_str()).collect();
-        format!("{} is in: {} ({})", self.place.label, names.join(", "), self.source)
     }
 }
 
@@ -155,86 +241,71 @@ async fn chain(graph: &FamilyGraph, places: &dyn PlaceService, place: &Place) ->
         return Chain {
             place: place.clone(),
             ancestors,
-            source: "Wikidata",
+            stored: false,
         };
     }
     Chain {
         place: place.clone(),
         ancestors: graph.place_ancestors(&place.iri),
-        source: "the stored copy of Wikidata",
+        stored: true,
     }
 }
 
 /// Check one claim.
 pub async fn check(graph: &FamilyGraph, places: &dyn PlaceService, claim: &Claim) -> Check {
-    let (verdict, evidence) = match claim {
+    let (verdict, facts) = match claim {
         Claim::Born { person, place } => check_born(graph, places, person, place).await,
         Claim::In { place, region } => check_in(graph, places, place, region).await,
     };
     Check {
         claim: claim.clone(),
         verdict,
-        evidence,
+        facts,
     }
 }
 
-async fn check_born(graph: &FamilyGraph, places: &dyn PlaceService, person: &str, place: &str) -> (Verdict, String) {
+async fn check_born(graph: &FamilyGraph, places: &dyn PlaceService, person: &str, place: &str) -> (Verdict, Vec<Fact>) {
     let persons = graph.persons_named(person);
     if persons.is_empty() {
-        return (
-            Verdict::Unknown,
-            format!("The graph has no person with the name {person}."),
-        );
+        return (Verdict::Unknown, vec![Fact::NoPerson(person.to_string())]);
     }
-    let mut reasons = Vec::new();
+    let mut facts = Vec::new();
     for p in &persons {
         let Some(birth_place) = &p.birth_place else {
-            reasons.push(format!("The graph has no birth place for {}.", p.display_name()));
+            facts.push(Fact::NoBirthPlace(p.display_name()));
             continue;
         };
         let chain = chain(graph, places, birth_place).await;
+        let born = Fact::BornIn {
+            person: p.display_name(),
+            place: birth_place.clone(),
+        };
         if chain.contains(place) {
-            return (
-                Verdict::Verified,
-                format!(
-                    "{} was born in {}. {}.",
-                    p.display_name(),
-                    birth_place.label,
-                    chain.describe()
-                ),
-            );
+            return (Verdict::Verified, vec![born, chain.fact()]);
         }
-        reasons.push(format!(
-            "{} was born in {}. {}. It is not in {place}.",
-            p.display_name(),
-            birth_place.label,
-            chain.describe()
-        ));
+        facts.extend([born, chain.fact(), Fact::NotIn(place.to_string())]);
     }
     let known = persons.iter().any(|p| p.birth_place.is_some());
     let verdict = if known { Verdict::Wrong } else { Verdict::Unknown };
-    (verdict, reasons.join(" "))
+    (verdict, facts)
 }
 
-async fn check_in(graph: &FamilyGraph, places: &dyn PlaceService, place: &str, region: &str) -> (Verdict, String) {
+async fn check_in(graph: &FamilyGraph, places: &dyn PlaceService, place: &str, region: &str) -> (Verdict, Vec<Fact>) {
     let found = graph.places_named(place);
     let Some(first) = found.first() else {
-        return (
-            Verdict::Unknown,
-            format!("The graph has no place with the name {place}."),
-        );
+        return (Verdict::Unknown, vec![Fact::NoPlace(place.to_string())]);
     };
     for p in &found {
         let chain = chain(graph, places, p).await;
         if chain.contains(region) {
-            return (Verdict::Verified, format!("{}.", chain.describe()));
+            return (Verdict::Verified, vec![chain.fact()]);
         }
     }
     let chain = chain(graph, places, first).await;
     if chain.ancestors.is_empty() {
-        return (Verdict::Unknown, format!("{}.", chain.describe()));
+        return (Verdict::Unknown, vec![chain.fact()]);
     }
-    (Verdict::Wrong, format!("{}. It is not in {region}.", chain.describe()))
+    (Verdict::Wrong, vec![chain.fact(), Fact::NotIn(region.to_string())])
 }
 
 /// Check all the claims. Wikidata gets one question for each place.
@@ -246,7 +317,7 @@ pub async fn check_all(graph: &FamilyGraph, places: &dyn PlaceService, claims: &
 pub fn report(checks: &[Check]) -> String {
     checks
         .iter()
-        .map(|c| format!("- {}: {}. {}", c.verdict.label(), c.claim.text(), c.evidence))
+        .map(|c| format!("- {}: {}. {}", c.verdict.label(), c.claim.text(), c.evidence(Lang::En)))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -315,7 +386,7 @@ mod tests {
 
     async fn verdict(claim: Claim) -> (Verdict, String) {
         let c = check(&graph(), &FakeWikidata::default(), &claim).await;
-        (c.verdict, c.evidence)
+        (c.verdict, c.evidence(Lang::En))
     }
 
     fn born(person: &str, place: &str) -> Claim {
@@ -372,7 +443,7 @@ mod tests {
         g.add_hierarchy(&fake_hierarchy()).unwrap();
         let c = check(&g, &NoPlaces, &born("Paco", "Andalusia")).await;
         assert_eq!(c.verdict, Verdict::Verified);
-        assert!(c.evidence.contains("stored copy"), "{}", c.evidence);
+        assert!(c.evidence(Lang::En).contains("stored copy"), "{}", c.evidence(Lang::En));
     }
 
     #[tokio::test]
@@ -393,7 +464,10 @@ mod tests {
         let checks = vec![Check {
             claim: born("Luis", "Andalusia"),
             verdict: Verdict::Wrong,
-            evidence: "Luis was born in Lima.".into(),
+            facts: vec![Fact::BornIn {
+                person: "Luis".into(),
+                place: lima(),
+            }],
         }];
         assert_eq!(
             report(&checks),
@@ -403,5 +477,16 @@ mod tests {
             hierarchy_names(&fake_hierarchy(), "Q8717"),
             ["Andalusia", "Spain", "Europe"]
         );
+    }
+
+    #[tokio::test]
+    async fn the_evidence_can_be_in_spanish() {
+        let c = check(&graph(), &FakeWikidata::default(), &born("Luis", "Andalucía")).await;
+        assert_eq!(
+            c.evidence(Lang::Es),
+            "Luis nació en Lima. Lima está en: Perú, América del Sur (Wikidata). No está en Andalucía."
+        );
+        assert_eq!(c.claim.text_in(Lang::Es), "Luis nació en Andalucía");
+        assert_eq!(c.verdict.label_in(Lang::Es), "FALSO");
     }
 }

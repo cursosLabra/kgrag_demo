@@ -5,6 +5,7 @@
 //! `kg:hasParent`, `kg:hasSibling` and `kg:gender`.
 //! All other relations come from these links.
 
+use crate::i18n::Lang;
 use std::fmt;
 
 /// The gender of a person.
@@ -121,8 +122,37 @@ impl Relation {
 
     /// The English name of the relation.
     pub fn label(self) -> String {
+        self.label_in(Lang::En)
+    }
+
+    /// The name of the relation for people, in a language.
+    pub fn label_in(self, lang: Lang) -> String {
         use Gender::*;
         use Kind::*;
+        if lang == Lang::Es {
+            let base = match (self.kind, self.gender) {
+                (Parent, Male) => "Padre",
+                (Parent, Female) => "Madre",
+                (Sibling, Male) => "Hermano",
+                (Sibling, Female) => "Hermana",
+                (Child, Male) => "Hijo",
+                (Child, Female) => "Hija",
+                (Grandparent(_), Male) => "Abuelo",
+                (Grandparent(_), Female) => "Abuela",
+                (ParentSibling(_), Male) => "Tío",
+                (ParentSibling(_), Female) => "Tía",
+            };
+            return match self.kind {
+                Grandparent(side) | ParentSibling(side) => {
+                    let side = match side {
+                        Side::Father => "lado del padre",
+                        Side::Mother => "lado de la madre",
+                    };
+                    format!("{base} ({side})")
+                }
+                _ => base.to_string(),
+            };
+        }
         let base = match (self.kind, self.gender) {
             (Parent, Male) => "Father",
             (Parent, Female) => "Mother",
@@ -200,5 +230,16 @@ mod tests {
     fn the_side_comes_from_the_parent_gender() {
         assert_eq!(Side::of_parent(Gender::Female), Side::Mother);
         assert_eq!(Side::Father.parent_gender(), Gender::Male);
+    }
+
+    #[test]
+    fn relations_have_spanish_names() {
+        let r = Relation::from_key("grandmother-mother-side").unwrap();
+        assert_eq!(r.label_in(Lang::Es), "Abuela (lado de la madre)");
+        assert_eq!(r.label_in(Lang::En), "Grandmother (mother side)");
+        assert_eq!(
+            Relation::from_key("uncle-father-side").unwrap().label_in(Lang::Es),
+            "Tío (lado del padre)"
+        );
     }
 }

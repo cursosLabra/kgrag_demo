@@ -5,13 +5,17 @@ pub mod html;
 use crate::chat::{ChatEngine, Mode, Turn};
 use crate::error::Error;
 use crate::graph::{FamilyGraph, is_person_id};
+use crate::i18n::{self, Lang, tr_dynamic};
 use crate::llm::Llm;
 use crate::relation::Relation;
 use crate::viz::{self, DiagramOptions};
 use crate::wikidata::{Place, PlaceService};
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::Form;
+use axum::extract::{FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
@@ -67,28 +71,166 @@ pub fn router(state: AppState) -> Router {
         .route("/places/suggest", get(suggest_places))
         .route("/graph", get(graph_page))
         .route("/graph.ttl", get(graph_file))
+        .route("/lang/{code}", get(change_language))
+        .layer(middleware::from_fn(languages))
         .with_state(state)
 }
 
+// ----- Languages -----
+
+/// Choose the language of a request: the `lang` parameter, the cookie, or the browser.
+fn negotiate(headers: &HeaderMap, query: Option<&str>) -> Lang {
+    let param = query.and_then(|q| {
+        q.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(name, _)| *name == "lang")
+            .map(|(_, value)| value)
+    });
+    let header = |name| headers.get(name).and_then(|v: &HeaderValue| v.to_str().ok());
+    i18n::negotiate(param, header(header::COOKIE), header(header::ACCEPT_LANGUAGE))
+}
+
+/// The language of a request, for the handlers.
+impl<S: Send + Sync> FromRequestParts<S> for Lang {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(match parts.extensions.get::<Lang>() {
+            Some(lang) => *lang,
+            None => negotiate(&parts.headers, parts.uri.query()),
+        })
+    }
+}
+
+/// An error message that the `languages` middleware shows as a page in the right language.
+#[derive(Clone)]
+struct ErrorText {
+    /// The English text. It can have `{name}` places for the values.
+    text: String,
+    values: Vec<(String, String)>,
+}
+
+impl ErrorText {
+    fn render(&self, lang: Lang) -> String {
+        let mut text = tr_dynamic(lang, &self.text);
+        for (name, value) in &self.values {
+            text = text.replace(&format!("{{{name}}}"), value);
+        }
+        text
+    }
+}
+
+/// The middleware for languages.
+/// - It chooses the language and gives it to the handlers.
+/// - It adds the `Content-Language` and `Vary` headers.
+/// - It shows error pages in the language of the request.
+async fn languages(mut request: Request, next: Next) -> Response {
+    let lang = negotiate(request.headers(), request.uri().query());
+    request.extensions_mut().insert(lang);
+    let mut response = next.run(request).await;
+    if let Some(error) = response.extensions().get::<ErrorText>().cloned() {
+        let status = response.status();
+        response = (status, Html(html::error_page(lang, &error.render(lang)))).into_response();
+    }
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_LANGUAGE, HeaderValue::from_static(lang.code()));
+    headers.append(header::VARY, HeaderValue::from_static("Accept-Language, Cookie"));
+    response
+}
+
+#[derive(Deserialize)]
+struct LanguageQuery {
+    back: Option<String>,
+}
+
+/// Change the language: keep it in a cookie for one year, and go back to the page.
+async fn change_language(
+    Path(code): Path<String>,
+    Query(query): Query<LanguageQuery>,
+    headers: HeaderMap,
+) -> WebResult<Response> {
+    let lang =
+        Lang::from_code(&code).ok_or_else(|| WebError::with_values("Unknown language: {code}", &[("code", &code)]))?;
+    let referer = headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(path_of_url);
+    let back = query
+        .back
+        .as_deref()
+        .filter(|b| is_local_path(b))
+        .map(str::to_string)
+        .or(referer)
+        .unwrap_or_else(|| "/".to_string());
+    let cookie = format!(
+        "{}={}; Path=/; Max-Age=31536000; SameSite=Lax",
+        i18n::COOKIE,
+        lang.code()
+    );
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(&back)).into_response())
+}
+
+/// `true` for a path on this server, like `/students?x=1`.
+/// It stops redirects to other servers, like `//evil.example` or `https://evil.example`.
+fn is_local_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.starts_with("/\\")
+        && !path.chars().any(|c| c.is_control() || c == '\\')
+}
+
+/// The path of a full URL, for example `/students` for `http://localhost:3000/students`.
+fn path_of_url(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let path = &rest[rest.find('/')?..];
+    is_local_path(path).then(|| path.to_string())
+}
+
+// ----- Errors -----
+
 /// An error page with the status 400.
-struct WebError(Error);
+struct WebError(ErrorText);
+
+impl WebError {
+    fn new(text: impl Into<String>) -> Self {
+        WebError(ErrorText {
+            text: text.into(),
+            values: Vec::new(),
+        })
+    }
+
+    /// An error with a text from the catalog and values for it.
+    fn with_values(text: &'static str, values: &[(&str, &str)]) -> Self {
+        WebError(ErrorText {
+            text: text.to_string(),
+            values: values.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+        })
+    }
+}
 
 impl IntoResponse for WebError {
     fn into_response(self) -> Response {
-        (StatusCode::BAD_REQUEST, Html(html::error_page(&self.0.0))).into_response()
+        // The middleware makes the page in the right language. This page is only a backup.
+        let mut response = (
+            StatusCode::BAD_REQUEST,
+            Html(html::error_page(Lang::En, &self.0.render(Lang::En))),
+        )
+            .into_response();
+        response.extensions_mut().insert(self.0);
+        response
     }
 }
 
 impl From<Error> for WebError {
     fn from(e: Error) -> Self {
-        WebError(e)
+        WebError::new(e.0)
     }
 }
 
 type WebResult<T> = Result<T, WebError>;
 
 fn not_found(id: &str) -> WebError {
-    WebError(Error::new(format!("There is no person with the identifier '{id}'.")))
+    WebError::with_values("There is no person with the identifier '{id}'.", &[("id", id)])
 }
 
 /// Go back to the student page, or to the list if `back` is not a student.
@@ -100,13 +242,13 @@ fn back_to(back: &str) -> Redirect {
     }
 }
 
-async fn home(State(app): State<AppState>) -> WebResult<Html<String>> {
+async fn home(State(app): State<AppState>, lang: Lang) -> WebResult<Html<String>> {
     let stats = app.graph.stats()?;
-    Ok(Html(html::home(&stats, &app.engine.llm.name(), app.wikidata_on)))
+    Ok(Html(html::home(lang, &stats, &app.engine.llm.name(), app.wikidata_on)))
 }
 
-async fn students(State(app): State<AppState>) -> WebResult<Html<String>> {
-    Ok(Html(html::students(&app.graph.students()?)))
+async fn students(State(app): State<AppState>, lang: Lang) -> WebResult<Html<String>> {
+    Ok(Html(html::students(lang, &app.graph.students()?)))
 }
 
 #[derive(Deserialize)]
@@ -119,14 +261,14 @@ async fn add_students(State(app): State<AppState>, Form(form): Form<NamesForm>) 
     Ok(Redirect::to("/students"))
 }
 
-async fn student(State(app): State<AppState>, Path(id): Path<String>) -> WebResult<Html<String>> {
+async fn student(State(app): State<AppState>, lang: Lang, Path(id): Path<String>) -> WebResult<Html<String>> {
     let person = app
         .graph
         .person(&id)
         .filter(|p| p.is_student)
         .ok_or_else(|| not_found(&id))?;
     let relatives = app.graph.relatives(&id)?;
-    Ok(Html(html::student(&person, &relatives)))
+    Ok(Html(html::student(lang, &person, &relatives)))
 }
 
 #[derive(Deserialize)]
@@ -142,7 +284,7 @@ async fn add_relative(
     Form(form): Form<RelativeForm>,
 ) -> WebResult<Redirect> {
     let relation = Relation::from_key(&form.relation)
-        .ok_or_else(|| Error::new(format!("Unknown relation '{}'.", form.relation)))?;
+        .ok_or_else(|| WebError::with_values("Unknown relation '{relation}'.", &[("relation", &form.relation)]))?;
     app.graph.add_relative(&id, relation, Some(&form.name))?;
     Ok(back_to(&id))
 }
@@ -196,6 +338,7 @@ struct SearchQuery {
 
 async fn birth_place_page(
     State(app): State<AppState>,
+    lang: Lang,
     Path(id): Path<String>,
     Query(query): Query<SearchQuery>,
 ) -> WebResult<Html<String>> {
@@ -204,10 +347,10 @@ async fn birth_place_page(
     let search = if text.is_empty() {
         None
     } else {
-        Some(app.places.search(text).await)
+        Some(app.places.search_in(text, lang).await)
     };
     let found = search.as_ref().map(|r| r.as_deref().map_err(|e| e.0.as_str()));
-    Ok(Html(html::birth_place(&person, &query.back, text, found)))
+    Ok(Html(html::birth_place(lang, &person, &query.back, text, found)))
 }
 
 #[derive(Deserialize)]
@@ -279,6 +422,7 @@ fn neighbourhood_turtle(app: &App, id: &str, o: &GraphOptions) -> WebResult<Stri
 
 async fn neighbourhood_page(
     State(app): State<AppState>,
+    lang: Lang,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> WebResult<Html<String>> {
@@ -288,7 +432,7 @@ async fn neighbourhood_page(
     let ms = started.elapsed().as_millis() as u64;
     let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
     Ok(Html(html::neighbourhood(
-        &person, o.depth, o.details, &o.diagram, &turtle, ms,
+        lang, &person, o.depth, o.details, &o.diagram, &turtle, ms,
     )))
 }
 
@@ -302,10 +446,10 @@ async fn neighbourhood_diagram(
     Ok(Html(viz::diagram_html(&turtle, &o.diagram)?))
 }
 
-async fn chat_page(State(app): State<AppState>) -> Html<String> {
+async fn chat_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
     let turns = app.turns.lock().await.clone();
     let error = app.chat_error.lock().await.take();
-    Html(html::chat(&turns, &app.engine.llm.name(), error.as_deref()))
+    Html(html::chat(lang, &turns, &app.engine.llm.name(), error.as_deref()))
 }
 
 #[derive(Deserialize)]
@@ -323,33 +467,36 @@ async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect
         let mode = Mode::from_key(&form.mode);
         match app.engine.ask_with(&history, question, mode).await {
             Ok(turn) => app.turns.lock().await.push(turn),
-            Err(e) => *app.chat_error.lock().await = Some(format!("The question failed: {e}")),
+            Err(e) => *app.chat_error.lock().await = Some(e.to_string()),
         }
     }
     Redirect::to("/chat")
 }
 
-async fn compare_page(State(app): State<AppState>) -> Html<String> {
-    Html(html::compare(&app.engine.llm.name()))
+async fn compare_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
+    Html(html::compare(lang, &app.engine.llm.name()))
 }
 
 /// Answer one question of the compare page. It has no history and it does not change the chat.
-async fn compare_ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> WebResult<Html<String>> {
+/// An error is short text, because the page shows it inside a panel.
+async fn compare_ask(State(app): State<AppState>, lang: Lang, Form(form): Form<AskForm>) -> Response {
     let question = form.question.trim();
     if question.is_empty() {
-        return Err(Error::new("Write a question first.").into());
+        return (StatusCode::BAD_REQUEST, tr_dynamic(lang, "Write a question first.")).into_response();
     }
-    let turn = app.engine.ask_with(&[], question, Mode::from_key(&form.mode)).await?;
-    Ok(Html(html::answer_block(&turn)))
+    match app.engine.ask_with(&[], question, Mode::from_key(&form.mode)).await {
+        Ok(turn) => Html(html::answer_block(lang, &turn)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, tr_dynamic(lang, &e.0)).into_response(),
+    }
 }
 
 /// Place names from Wikidata for the autocomplete, as JSON.
-async fn suggest_places(State(app): State<AppState>, Query(query): Query<SearchQuery>) -> Response {
+async fn suggest_places(State(app): State<AppState>, lang: Lang, Query(query): Query<SearchQuery>) -> Response {
     let text = query.q.trim();
     if text.chars().count() < 2 {
         return axum::Json(Vec::<crate::wikidata::Candidate>::new()).into_response();
     }
-    match app.places.search(text).await {
+    match app.places.search_in(text, lang).await {
         Ok(found) => axum::Json(found).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e.0).into_response(),
     }
@@ -365,15 +512,15 @@ struct GraphQuery {
     query: Option<String>,
 }
 
-async fn graph_page(State(app): State<AppState>, Query(q): Query<GraphQuery>) -> WebResult<Html<String>> {
+async fn graph_page(State(app): State<AppState>, lang: Lang, Query(q): Query<GraphQuery>) -> WebResult<Html<String>> {
     let turtle = app.graph.to_turtle()?;
     let html = match q.query {
         Some(query) => {
             let result = app.graph.query(&query);
             let result = result.as_ref().map_err(|e| e.0.as_str());
-            html::graph(&query, Some(result), &turtle)
+            html::graph(lang, &query, Some(result), &turtle)
         }
-        None => html::graph(html::DEFAULT_QUERY, None, &turtle),
+        None => html::graph(lang, html::DEFAULT_QUERY, None, &turtle),
     };
     Ok(Html(html))
 }
