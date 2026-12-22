@@ -635,6 +635,8 @@ How it works:
 - The data file keeps only the stored facts. The Turtle text on the Graph page also shows only these facts.
 - SPARQL queries see the stored facts and the inferred triples together.
 - The student and person pages read the inferred links. The Rust code has no family logic.
+- The family graph diagram shows the inferred links in blue, with dashed lines.
+  The declared links stay black. Choose "Only declared" to hide the inferred links.
 - The chat prompt lists the inferred properties. Thus the LLM can write `?s kg:hasAunt ?a`.
   This is simpler than a path, and small models make fewer errors.
 

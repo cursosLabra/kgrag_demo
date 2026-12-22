@@ -13,15 +13,21 @@
 
 use crate::error::{Error, Result};
 use crate::graph::{KG, PREFIXES};
-use rudof_lib::formats::{DataFormat, InputSpec, NodeInspectionMode, ResultDataFormat, VizEngine};
+use rudof_lib::formats::{DataFormat, InputSpec, NodeInspectionMode, VizEngine};
 use rudof_lib::types::NeighborArc;
 use rudof_lib::{Rudof, RudofConfig};
 use rudof_rdf::rdf_core::ArcDirection;
+use rudof_rdf::rdf_core::RDFFormat;
 use rudof_rdf::rdf_core::term::Object;
 use rudof_rdf::rdf_core::term::literal::ConcreteLiteral;
-use rudof_viz::{D3Config, Direction, EdgeShape, Layout, VizConfig};
-use std::collections::BTreeSet;
+use rudof_rdf::rdf_core::visualizer::VisualRDFGraph;
+use rudof_rdf::rdf_impl::{OxigraphInMemory, ReaderMode};
+use rudof_viz::{
+    ArrowStyle, Color, D3Config, Diagram, Direction, EdgeShape, ImageFormat, Layout, LineStyle, VizConfig,
+};
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Display;
+use std::path::Path;
 
 /// The maximum depth of a neighbourhood.
 pub const MAX_DEPTH: usize = 4;
@@ -319,32 +325,55 @@ pub fn neighbourhood_turtle(turtle: &str, node_iri: &str, depth: usize, details:
     Ok(out)
 }
 
+/// A triple with full IRIs: subject, predicate, object.
+pub type IriTriple = (String, String, String);
+
+/// The style of the inferred links: blue and dashed. The dashes help people who do not see colours well.
+fn inferred_style() -> ArrowStyle {
+    ArrowStyle::new()
+        .with_line_color(Color::Blue)
+        .with_text_color(Color::Blue)
+        .with_line_thickness(LineStyle::Dashed)
+}
+
+/// The predicate IRI in a connector label. rudof writes the label as `[[url label]]`.
+fn label_iri(label: &str) -> Option<&str> {
+    label.strip_prefix("[[")?.split_whitespace().next()
+}
+
 /// Draw a Turtle text with rudof. The result is always an HTML page:
 /// an interactive page, or a page with a static SVG picture.
-pub fn diagram_html(turtle: &str, options: &DiagramOptions) -> Result<String> {
-    let config = RudofConfig::default().with_viz(options.viz_config());
-    let mut rudof = rudof_with(turtle, config)?;
+/// The links in `inferred` get another style: they come from the rules.
+pub fn diagram_html(turtle: &str, options: &DiagramOptions, inferred: &HashSet<IriTriple>) -> Result<String> {
+    let rdf = OxigraphInMemory::from_str(turtle, &RDFFormat::Turtle, None, &ReaderMode::Strict)
+        .map_err(|e| Error::new(format!("rudof: {e}")))?;
+    let config = RudofConfig::default().rdf_data().rdf_visualization_config().clone();
+    let plain = VisualRDFGraph::from_rdf(&rdf, config)
+        .map_err(|e| Error::new(format!("rudof: {e}")))?
+        .to_diagram()
+        .map_err(|e| Error::new(format!("rudof: {e}")))?;
+    let diagram = mark_inferred(&plain, inferred);
+
     let mut out = Vec::new();
-    let format = if options.engine == Engine::GraphvizSvg {
-        ResultDataFormat::Svg
-    } else {
-        ResultDataFormat::Html
-    };
-    let viz = options.engine.viz();
-    rudof
-        .serialize_data(&mut out)
-        .with_result_data_format(&format)
-        .with_viz_engine(&viz)
-        .execute()
+    let viz_config = options.viz_config();
+    if options.engine == Engine::GraphvizSvg {
+        rudof_viz::render_image_with_config(
+            &diagram,
+            ImageFormat::Svg,
+            VizEngine::GraphViz,
+            &viz_config,
+            Path::new("plantuml.jar"),
+            &mut out,
+        )
         .map_err(|e| {
-            if options.engine == Engine::GraphvizSvg {
-                Error::new(format!(
-                    "rudof: {e}. The static SVG needs Graphviz. Install it (for example: apt install graphviz)."
-                ))
-            } else {
-                rudof_error(e)
-            }
+            Error::new(format!(
+                "rudof: {e}. The static SVG needs Graphviz. Install it (for example: apt install graphviz)."
+            ))
         })?;
+    } else {
+        rudof_viz::render_html_with_config(&diagram, options.engine.viz(), &viz_config, &mut out)
+            .map_err(|e| Error::new(format!("rudof: {e}")))?;
+    }
     let text = String::from_utf8(out).map_err(|e| Error::new(e.to_string()))?;
     if options.engine != Engine::GraphvizSvg {
         return Ok(text);
@@ -356,6 +385,28 @@ pub fn diagram_html(turtle: &str, options: &DiagramOptions) -> Result<String> {
          <style>html,body{{margin:0;background:#fff;}} svg{{max-width:none;}}</style></head>\
          <body>{svg}</body></html>"
     ))
+}
+
+/// Copy the diagram. Give the inferred links their own style.
+fn mark_inferred(plain: &Diagram, inferred: &HashSet<IriTriple>) -> Diagram {
+    let iri_of = |id| plain.get_box(id).and_then(|b| b.href()).map(String::from);
+    let mut diagram = Diagram::new().with_style_sheet(plain.style_sheet().clone());
+    for b in plain.boxes() {
+        diagram.add_box(b.clone());
+    }
+    for c in plain.connectors() {
+        let triple = match (iri_of(c.source()), c.label().and_then(label_iri), iri_of(c.target())) {
+            (Some(s), Some(p), Some(o)) => Some((s, p.to_string(), o)),
+            _ => None,
+        };
+        let is_inferred = triple.is_some_and(|t| inferred.contains(&t));
+        diagram.add_connector(if is_inferred {
+            c.clone().with_style(inferred_style())
+        } else {
+            c.clone()
+        });
+    }
+    diagram
 }
 
 #[cfg(test)]
@@ -466,7 +517,7 @@ mod tests {
         let (turtle, ana) = family();
         let small = neighbourhood_turtle(&turtle, &ana, 2, false).unwrap();
         for engine in [Engine::Cytoscape, Engine::D3, Engine::JointJs] {
-            let html = diagram_html(&small, &options(engine)).unwrap();
+            let html = diagram_html(&small, &options(engine), &HashSet::new()).unwrap();
             assert!(html.starts_with("<!DOCTYPE html>"), "{engine:?}");
             assert!(html.contains(engine.label()), "{engine:?}");
         }
@@ -486,13 +537,13 @@ mod tests {
             layout: Layout::Force,
             ..options(Engine::Cytoscape)
         };
-        let force = diagram_html(&small, &force).unwrap();
+        let force = diagram_html(&small, &force, &HashSet::new()).unwrap();
         let radial = DiagramOptions {
             layout: Layout::Radial,
             spacing: Some(80),
             ..options(Engine::Cytoscape)
         };
-        let radial = diagram_html(&small, &radial).unwrap();
+        let radial = diagram_html(&small, &radial, &HashSet::new()).unwrap();
         // A Graphviz layout loads Graphviz in the browser. The force layout does not.
         assert!(!force.contains("twopi"));
         assert!(radial.contains("twopi"));
@@ -508,7 +559,7 @@ mod tests {
         }
         let (turtle, ana) = family();
         let small = neighbourhood_turtle(&turtle, &ana, 2, false).unwrap();
-        let html = diagram_html(&small, &options(Engine::GraphvizSvg)).unwrap();
+        let html = diagram_html(&small, &options(Engine::GraphvizSvg), &HashSet::new()).unwrap();
         assert!(html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("<svg"));
         assert!(!html.contains("<script"));
@@ -543,5 +594,46 @@ mod tests {
             assert_eq!(Engine::from_key(engine.key()), engine);
         }
         assert_eq!(Engine::from_key("other"), Engine::Cytoscape);
+    }
+
+    #[test]
+    fn we_read_the_predicate_iri_of_a_label() {
+        assert_eq!(
+            label_iri("[[http://example.org/kg#hasParent kg:hasParent]]"),
+            Some("http://example.org/kg#hasParent")
+        );
+        assert_eq!(label_iri("plain"), None);
+    }
+
+    #[test]
+    fn the_inferred_links_have_another_style() {
+        let turtle = r#"
+            @prefix kg: <http://example.org/kg#> .
+            <http://example.org/kg/person/ana> kg:hasParent <http://example.org/kg/person/juan> .
+            <http://example.org/kg/person/ana> kg:hasFather <http://example.org/kg/person/juan> .
+        "#;
+        let inferred: HashSet<IriTriple> = [(
+            "http://example.org/kg/person/ana".to_string(),
+            "http://example.org/kg#hasFather".to_string(),
+            "http://example.org/kg/person/juan".to_string(),
+        )]
+        .into();
+        let edge_styles = |html: &str| -> Vec<(bool, bool)> {
+            // Each edge in the page data: (is blue, is dashed).
+            html.split("\"kind\":\"association\"")
+                .skip(1)
+                .map(|e| {
+                    let e = &e[..e.find('}').unwrap_or(e.len())];
+                    (e.contains("\"color\":\"blue\""), e.contains("\"lineStyle\":\"dashed\""))
+                })
+                .collect()
+        };
+        let html = diagram_html(turtle, &options(Engine::D3), &inferred).unwrap();
+        let mut styles = edge_styles(&html);
+        styles.sort();
+        assert_eq!(styles, vec![(false, false), (true, true)], "{html}");
+        // With no inferred triples, no link is blue.
+        let html = diagram_html(turtle, &options(Engine::D3), &HashSet::new()).unwrap();
+        assert!(edge_styles(&html).iter().all(|s| *s == (false, false)));
     }
 }

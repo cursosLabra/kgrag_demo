@@ -216,6 +216,22 @@ impl FamilyGraph {
         Ok(())
     }
 
+    /// All the inferred triples, with full IRIs: (subject, predicate, object).
+    /// The family graph diagram uses them to mark the inferred links.
+    pub fn inferred_triples(&self) -> std::collections::HashSet<(String, String, String)> {
+        let graph = NamedNode::new_unchecked(INFERRED_GRAPH);
+        self.store
+            .quads_for_pattern(None, None, None, Some((&graph).into()))
+            .filter_map(|q| q.ok())
+            .filter_map(|q| match (q.subject, q.object) {
+                (NamedOrBlankNode::NamedNode(s), Term::NamedNode(o)) => {
+                    Some((s.into_string(), q.predicate.into_string(), o.into_string()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The number of inferred triples for each property, for example `("kg:hasAunt", 3)`.
     pub fn inferred_counts(&self) -> Vec<(String, usize)> {
         let graph = NamedNode::new_unchecked(INFERRED_GRAPH);

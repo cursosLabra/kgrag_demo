@@ -788,3 +788,27 @@ async fn the_sparql_page_shows_the_queries_of_the_chat() {
     let (_, html) = get(&router, "/sparql?lang=es").await;
     assert!(html.contains("Chat: la consulta del LLM"));
 }
+
+#[tokio::test]
+async fn the_diagram_marks_the_inferred_links_only_in_the_inferred_view() {
+    let (state, router) = app(&[]);
+    let ana = state.graph.add_student("Ana").unwrap();
+    post(
+        &router,
+        &format!("/students/{ana}/relatives"),
+        "relation=father&name=Juan",
+    )
+    .await;
+    let (status, html) = get(&router, &format!("/students/{ana}/graph.html?depth=1&engine=d3")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(r#""lineStyle":"dashed""#), "{html}");
+    assert!(html.contains(r#""color":"blue""#));
+    let (_, html) = get(
+        &router,
+        &format!("/students/{ana}/graph.html?depth=1&engine=d3&view=declared"),
+    )
+    .await;
+    assert!(!html.contains(r#""lineStyle":"dashed""#));
+    let (_, page) = get(&router, &format!("/students/{ana}/graph")).await;
+    assert!(page.contains("The inferred links are blue and dashed."));
+}

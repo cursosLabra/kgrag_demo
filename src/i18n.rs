@@ -621,8 +621,8 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("Declared and inferred", "Declarados e inferidos"),
     ("Only declared", "Solo declarados"),
     (
-        "You see the declared links and the links that the rules inferred, for example kg:hasGrandfather. See the Rules page.",
-        "Ves los enlaces declarados y los enlaces que infirieron las reglas, por ejemplo kg:hasGrandfather. Mira la página Reglas.",
+        "You see the declared links and the links that the rules inferred, for example kg:hasGrandfather. The inferred links are blue and dashed. See the Rules page.",
+        "Ves los enlaces declarados y los enlaces que infirieron las reglas, por ejemplo kg:hasGrandfather. Los enlaces inferidos son azules y discontinuos. Mira la página Reglas.",
     ),
     (
         "You see only the declared links: the facts in the data file.",

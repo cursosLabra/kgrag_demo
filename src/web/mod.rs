@@ -483,7 +483,13 @@ async fn neighbourhood_diagram(
 ) -> WebResult<Html<String>> {
     let o = GraphOptions::from_query(&q);
     let turtle = neighbourhood_turtle(&app, &id, &o)?;
-    Ok(Html(viz::diagram_html(&turtle, &o.diagram)?))
+    // In the inferred view, the diagram marks the links that the rules inferred.
+    let inferred = if o.inferred {
+        app.graph.inferred_triples()
+    } else {
+        Default::default()
+    };
+    Ok(Html(viz::diagram_html(&turtle, &o.diagram, &inferred)?))
 }
 
 async fn chat_page(State(app): State<AppState>, lang: Lang) -> Html<String> {

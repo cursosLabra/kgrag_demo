@@ -486,7 +486,7 @@ pub fn neighbourhood(
             view_l = t("Links"),
             view_note = if inferred {
                 t(
-                    "You see the declared links and the links that the rules inferred, for example kg:hasGrandfather. See the Rules page.",
+                    "You see the declared links and the links that the rules inferred, for example kg:hasGrandfather. The inferred links are blue and dashed. See the Rules page.",
                 )
             } else {
                 t("You see only the declared links: the facts in the data file.")
