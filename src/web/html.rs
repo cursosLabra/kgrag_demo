@@ -979,15 +979,17 @@ pub fn answer_block(lang: Lang, turn: &Turn) -> String {
     )
 }
 
+/// The examples of the compare page: the questions of A and B, in English.
+/// The page shows them in its language only. The same question twice compares two methods.
 const COMPARE_EXAMPLES: [(&str, &str); 3] = [
-    ("Who was born in Andalucía?", "¿Quién nació en Andalucía?"),
+    ("Who was born in Andalucía?", "Who was born in Andalucía?"),
     (
         "Who was born in Spain?",
         "List the people whose birth place is in Spain.",
     ),
     (
         "Which students have grandparents born in another country?",
-        "¿Qué estudiantes tienen abuelos nacidos en otro país?",
+        "Which students have grandparents born in another country?",
     ),
 ];
 
@@ -1020,10 +1022,17 @@ pub fn compare(lang: Lang, llm_name: &str) -> String {
     let examples: String = COMPARE_EXAMPLES
         .iter()
         .map(|(a, b)| {
+            let (a, b) = (tr(lang, a), tr(lang, b));
+            let label = if a == b {
+                a.to_string()
+            } else {
+                format!("{a} / {b}")
+            };
             format!(
-                r#"<button type="button" class="plain" data-a="{a}" data-b="{b}" onclick="pair(this)">{a} / {b}</button>"#,
+                r#"<button type="button" class="plain" data-a="{a}" data-b="{b}" onclick="pair(this)">{label}</button>"#,
                 a = esc(a),
-                b = esc(b)
+                b = esc(b),
+                label = esc(&label)
             )
         })
         .collect();

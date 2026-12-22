@@ -340,6 +340,19 @@ async fn post_body(router: &Router, uri: &str, form: &str) -> (StatusCode, Strin
 }
 
 #[tokio::test]
+async fn the_examples_are_only_in_the_language_of_the_page() {
+    let (_, router) = app(&[]);
+    for path in ["/chat?lang=es", "/compare?lang=es"] {
+        let (_, html) = get(&router, path).await;
+        assert!(html.contains("¿Quién nació en España?"), "{path}");
+        assert!(!html.contains("Who was born in Spain?"), "{path}");
+    }
+    let (_, html) = get(&router, "/compare?lang=en").await;
+    assert!(html.contains(">Who was born in Andalucía?</button>"), "{html}");
+    assert!(!html.contains("¿Quién nació en Andalucía?"));
+}
+
+#[tokio::test]
 async fn the_compare_page_has_two_panels() {
     let (_, router) = app(&[]);
     let (status, html) = get(&router, "/compare").await;
