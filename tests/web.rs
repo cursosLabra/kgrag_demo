@@ -437,3 +437,90 @@ async fn the_strict_checks_are_in_spanish() {
     assert!(html.contains("El LLM escribe la respuesta y sus afirmaciones"));
     assert!(html.contains("Comprobaciones: 1 verificadas, 0 falsas."));
 }
+
+/// A fake Gemini API: it accepts only the key "AIzaGOOD".
+async fn fake_gemini() -> String {
+    use axum::routing::{get as get_route, post as post_route};
+    async fn chat(
+        headers: axum::http::HeaderMap,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if headers["authorization"] != "Bearer AIzaGOOD" {
+            let error = serde_json::json!([{"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}]);
+            return (StatusCode::BAD_REQUEST, axum::Json(error)).into_response();
+        }
+        let question = body["messages"][0]["content"].as_str().unwrap_or("").to_string();
+        axum::Json(serde_json::json!({"choices": [{"message": {"role": "assistant", "content": format!("Hola! ({question})")}}]})).into_response()
+    }
+    let router = Router::new()
+        .route("/v1beta/openai/chat/completions", post_route(chat))
+        .route(
+            "/v1beta/openai/models",
+            get_route(|| async { axum::Json(serde_json::json!({"data": [{"id": "models/gemini-flash-latest"}]})) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{address}/v1beta/openai")
+}
+
+fn debug_app(base_url: &str, key: &str) -> Router {
+    let lookup = |k: &str| match k {
+        "LLM_PROVIDER" => Some("gemini".to_string()),
+        "LLM_BASE_URL" => Some(base_url.to_string()),
+        "GEMINI_API_KEY" => Some(key.to_string()),
+        _ => None,
+    };
+    let config = kgrag_demo::llm::LlmConfig::from_lookup(lookup).unwrap();
+    let state = App::from_config(
+        FamilyGraph::in_memory().unwrap(),
+        config,
+        Arc::new(FakeWikidata::default()),
+        true,
+    );
+    router(state)
+}
+
+#[tokio::test]
+async fn the_debug_page_shows_the_settings_but_not_the_key() {
+    let url = fake_gemini().await;
+    let router = debug_app(&url, "AIzaGOOD");
+    let (status, html) = get(&router, "/debug").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("gemini-flash-latest"));
+    assert!(
+        html.contains("8 characters, from the variable GEMINI_API_KEY"),
+        "{html}"
+    );
+    assert!(!html.contains("AIzaGOOD"));
+}
+
+#[tokio::test]
+async fn the_debug_page_sends_a_request_and_shows_the_details() {
+    let url = fake_gemini().await;
+    let router = debug_app(&url, "AIzaGOOD");
+    let (_, html) = post_body(&router, "/debug", "action=chat&question=Hi").await;
+    assert!(html.contains("It works."), "{html}");
+    assert!(html.contains("Hola! (Hi)"));
+    assert!(html.contains("200 OK"));
+    assert!(html.contains("Bearer [hidden]"));
+    assert!(html.contains("Bearer $GEMINI_API_KEY"));
+    assert!(!html.contains("AIzaGOOD"));
+
+    let (_, html) = post_body(&router, "/debug", "action=models").await;
+    assert!(html.contains("<pre>gemini-flash-latest</pre>"), "{html}");
+}
+
+#[tokio::test]
+async fn the_debug_page_shows_the_error_of_the_api() {
+    let url = fake_gemini().await;
+    let router = debug_app(&url, "AIzaWRONG");
+    let (_, html) = post_body(&router, "/debug", "action=chat&question=Hi").await;
+    assert!(html.contains("400 Bad Request"), "{html}");
+    assert!(html.contains("API key not valid. Please pass a valid API key. (INVALID_ARGUMENT)"));
+    assert!(!html.contains("AIzaWRONG"));
+    // The page also works in Spanish.
+    let (_, html) = post_body(&router, "/debug?lang=es", "action=chat&question=Hi").await;
+    assert!(html.contains("Falló:"));
+}

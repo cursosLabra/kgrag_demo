@@ -283,6 +283,65 @@ with-env { LLM_PROVIDER: "openai", LLM_MODEL: "gpt-4o-mini" } { cargo run }
 
 To keep a key for all sessions, add the `$env.... = "..."` line to `$nu.env-path`.
 
+### Test the LLM settings
+
+Open `http://localhost:3000/debug` (the home page also has a link).
+
+- The page shows the settings: provider, address, model and chat endpoint.
+- It never shows the API key. It shows only the variable name and the number of characters.
+- It warns about usual key problems, for example quotes or spaces in the key.
+- "Send a test question" sends one short question. It sends no class data.
+- "List the models" shows the model names that your key can use.
+- The page shows the request, the HTTP status and the full response of the API.
+- It also shows the same request as a curl command and as a Nushell command.
+
+### Test a key by hand
+
+Run these commands in the same shell where you start the server.
+
+Bash, Gemini:
+
+```sh
+# 1. Is the variable set? This shows only the length.
+echo ${#GEMINI_API_KEY}
+
+# 2. Which models can the key use?
+curl -sS https://generativelanguage.googleapis.com/v1beta/openai/models \
+  -H "Authorization: Bearer $GEMINI_API_KEY"
+
+# 3. Send a short question.
+curl -sS https://generativelanguage.googleapis.com/v1beta/openai/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $GEMINI_API_KEY" \
+  -d '{"model": "gemini-flash-latest", "messages": [{"role": "user", "content": "Say hello"}]}'
+```
+
+Nushell, Gemini:
+
+```nu
+# 1. Is the variable set? This shows only the length.
+$env.GEMINI_API_KEY | str length
+
+# 2. Which models can the key use?
+http get --headers [Authorization $"Bearer ($env.GEMINI_API_KEY)"] https://generativelanguage.googleapis.com/v1beta/openai/models
+
+# 3. Send a short question. --full and --allow-errors also show the status and the error body.
+http post --full --allow-errors --content-type application/json --headers [Authorization $"Bearer ($env.GEMINI_API_KEY)"] https://generativelanguage.googleapis.com/v1beta/openai/chat/completions {model: "gemini-flash-latest", messages: [{role: "user", content: "Say hello"}]}
+```
+
+Usual errors:
+
+| Answer of the API                                | Cause and fix                                                   |
+|--------------------------------------------------|-----------------------------------------------------------------|
+| HTTP 400, "Please pass a valid API key"          | The key is wrong, empty, or has quotes. Copy it again from Google AI Studio. |
+| HTTP 403, "PERMISSION_DENIED"                    | The key cannot use the Generative Language API. Make a key in Google AI Studio. |
+| HTTP 404, the model is not found                 | The model name is wrong. Use a name from the list of models.   |
+| HTTP 429, "RESOURCE_EXHAUSTED"                   | You sent too many requests. Wait, or check the quota of your key. |
+| The server stops: "needs an API key"             | The variable is not set in the shell that starts the server.   |
+
+In Nushell, `$env.GEMINI_API_KEY = "..."` sets the key only in the current shell.
+`with-env { ... } { cargo run }` sets it only for that command.
+
 Small models can write wrong SPARQL.
 The demo has two protections:
 
@@ -587,6 +646,7 @@ cargo test
 | `src/wikidata.rs`     | Places and the Wikidata API client.                    |
 | `src/llm.rs`          | The `Llm` trait and the Ollama, OpenAI and Anthropic clients. |
 | `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
+| `src/debug.rs`        | The debug tool for the LLM settings.                   |
 | `src/i18n.rs`         | The languages, the content negotiation and the Spanish texts. |
 | `src/checks.rs`       | The regions from Wikidata and the check of the claims. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |

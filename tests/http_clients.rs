@@ -143,3 +143,23 @@ async fn the_anthropic_client_calls_v1_messages() {
     assert_eq!(reply.text, "k9 2023-06-01 sys hi");
     assert_eq!(reply.usage.output_tokens, Some(4));
 }
+
+#[tokio::test]
+async fn an_http_error_shows_the_status_and_the_message() {
+    let router = Router::new().route(
+        "/v1beta/openai/chat/completions",
+        post(|| async {
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(json!([{"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}])),
+            )
+        }),
+    );
+    let url = serve(router).await;
+    let llm = OpenAiCompatible::new(&format!("{url}/v1beta/openai"), "gemini-x", Some("bad".into()));
+    let error = llm.chat(&[Message::user("hi")]).await.unwrap_err();
+    assert_eq!(
+        error.0,
+        "The LLM API answered HTTP 400 Bad Request: API key not valid. Please pass a valid API key. (INVALID_ARGUMENT)"
+    );
+}

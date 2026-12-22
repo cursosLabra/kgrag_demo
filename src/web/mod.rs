@@ -3,10 +3,11 @@
 pub mod html;
 
 use crate::chat::{ChatEngine, Mode, Turn};
+use crate::debug::{self, Action};
 use crate::error::Error;
 use crate::graph::{FamilyGraph, is_person_id};
 use crate::i18n::{self, Lang, tr_dynamic};
-use crate::llm::Llm;
+use crate::llm::{Llm, LlmConfig};
 use crate::relation::Relation;
 use crate::viz::{self, DiagramOptions};
 use crate::wikidata::{Place, PlaceService};
@@ -33,6 +34,8 @@ pub struct App {
     pub turns: Mutex<Vec<Turn>>,
     /// The last chat error, to show on the chat page.
     pub chat_error: Mutex<Option<String>>,
+    /// The LLM settings, for the debug page. The key never goes to a page.
+    pub llm_config: Option<LlmConfig>,
 }
 
 pub type AppState = Arc<App>;
@@ -47,6 +50,26 @@ impl App {
             wikidata_on,
             turns: Mutex::new(Vec::new()),
             chat_error: Mutex::new(None),
+            llm_config: None,
+        })
+    }
+
+    /// Make the app from the LLM settings. The debug page can then test the LLM API.
+    pub fn from_config(
+        graph: FamilyGraph,
+        llm_config: LlmConfig,
+        places: Arc<dyn PlaceService>,
+        wikidata_on: bool,
+    ) -> AppState {
+        let engine = ChatEngine::new(graph.clone(), llm_config.build(), places.clone());
+        Arc::new(App {
+            graph,
+            places,
+            engine,
+            wikidata_on,
+            turns: Mutex::new(Vec::new()),
+            chat_error: Mutex::new(None),
+            llm_config: Some(llm_config),
         })
     }
 }
@@ -72,6 +95,7 @@ pub fn router(state: AppState) -> Router {
         .route("/graph", get(graph_page))
         .route("/graph.ttl", get(graph_file))
         .route("/lang/{code}", get(change_language))
+        .route("/debug", get(debug_page).post(debug_send))
         .layer(middleware::from_fn(languages))
         .with_state(state)
 }
@@ -523,6 +547,37 @@ async fn graph_page(State(app): State<AppState>, lang: Lang, Query(q): Query<Gra
         None => html::graph(lang, html::DEFAULT_QUERY, None, &turtle),
     };
     Ok(Html(html))
+}
+
+async fn debug_page(State(app): State<AppState>, lang: Lang) -> Html<String> {
+    Html(html::debug(lang, app.llm_config.as_ref(), None))
+}
+
+#[derive(Deserialize)]
+struct DebugForm {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    question: String,
+}
+
+/// Send one request to the LLM API and show all the details, but not the key.
+async fn debug_send(State(app): State<AppState>, lang: Lang, Form(form): Form<DebugForm>) -> Html<String> {
+    let Some(config) = app.llm_config.as_ref() else {
+        return Html(html::debug(lang, None, None));
+    };
+    let action = if form.action == "models" {
+        Action::Models
+    } else {
+        Action::Chat
+    };
+    let question = match form.question.trim() {
+        "" => "Say hello in one short sentence.",
+        q => q,
+    };
+    let call = debug::api_call(config, action, question);
+    let result = debug::send(config, action, &call).await;
+    Html(html::debug(lang, Some(config), Some((question, &call, &result))))
 }
 
 async fn graph_file(State(app): State<AppState>) -> WebResult<Response> {

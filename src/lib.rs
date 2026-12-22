@@ -10,6 +10,7 @@
 pub mod chat;
 pub mod checks;
 pub mod config;
+pub mod debug;
 pub mod error;
 pub mod fakes;
 pub mod graph;

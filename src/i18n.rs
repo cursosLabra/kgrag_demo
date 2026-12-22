@@ -503,6 +503,66 @@ pub const CATALOG: &[(&str, &str)] = &[
         "A student must have a first name.",
         "Un estudiante debe tener un nombre.",
     ),
+    // Debug page
+    ("Test the LLM settings", "Probar la configuración del LLM"),
+    (
+        "The debug page needs the LLM settings of the server.",
+        "La página de depuración necesita la configuración del LLM del servidor.",
+    ),
+    ("not set", "no definida"),
+    (
+        "set: {n} characters, from the variable {var}. The page never shows the key.",
+        "definida: {n} caracteres, de la variable {var}. La página nunca muestra la clave.",
+    ),
+    ("Chat endpoint", "Dirección del chat"),
+    ("API key", "Clave de la API"),
+    ("It works.", "Funciona."),
+    ("It failed:", "Falló:"),
+    ("Result", "Resultado"),
+    ("Request", "Petición"),
+    ("The same request with curl (Bash)", "La misma petición con curl (Bash)"),
+    (
+        "The command reads the key from the environment variable. Run it in the same shell as the server.",
+        "El comando lee la clave de la variable de entorno. Ejecútalo en la misma shell que el servidor.",
+    ),
+    ("The same request in Nushell", "La misma petición en Nushell"),
+    ("Response", "Respuesta"),
+    ("HTTP status", "Estado HTTP"),
+    ("no connection", "sin conexión"),
+    ("Settings", "Configuración"),
+    (
+        "The settings come from environment variables. Change them and start the server again.",
+        "La configuración viene de variables de entorno. Cámbialas y vuelve a arrancar el servidor.",
+    ),
+    ("Test question", "Pregunta de prueba"),
+    ("Send a test question", "Enviar una pregunta de prueba"),
+    ("List the models", "Listar los modelos"),
+    (
+        "The test sends only your question. It sends no class data. A cloud API can charge for it.",
+        "La prueba envía solo tu pregunta. No envía datos de la clase. Una API en la nube puede cobrarla.",
+    ),
+    ("There is no API key.", "No hay clave de API."),
+    ("The key has quotes. Remove them.", "La clave tiene comillas. Quítalas."),
+    (
+        "The key has spaces or line breaks. Remove them.",
+        "La clave tiene espacios o saltos de línea. Quítalos.",
+    ),
+    (
+        "The key starts with $. The shell did not replace the variable.",
+        "La clave empieza por $. La shell no sustituyó la variable.",
+    ),
+    (
+        "A Google API key usually starts with AIza.",
+        "Una clave de API de Google suele empezar por AIza.",
+    ),
+    (
+        "An Anthropic key usually starts with sk-ant-.",
+        "Una clave de Anthropic suele empezar por sk-ant-.",
+    ),
+    (
+        "An OpenAI key usually starts with sk-.",
+        "Una clave de OpenAI suele empezar por sk-.",
+    ),
 ];
 
 #[cfg(test)]

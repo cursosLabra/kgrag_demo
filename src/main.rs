@@ -42,15 +42,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Arc::new(NoPlaces)
     };
-    let llm = config.llm.build();
+    let app = App::from_config(graph, config.llm.clone(), places, config.wikidata);
     println!("Data file: {}", config.data_file.display());
-    println!("LLM: {}", llm.name());
+    println!("LLM: {}", app.engine.llm.name());
     if let Some(note) = config.llm.privacy_note() {
         println!("{note}");
     }
     println!("Wikidata: {}", if config.wikidata { "on" } else { "off" });
+    println!("Test the LLM settings: http://localhost:{}/debug", config.port);
 
-    let app = App::new(graph, llm, places, config.wikidata);
     if config.warm_up {
         // Load the model in the background. The server starts at once.
         let warm = app.clone();

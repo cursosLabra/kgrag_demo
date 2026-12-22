@@ -183,6 +183,46 @@ fn messages_json(messages: &[Message]) -> Value {
         .collect()
 }
 
+/// Find the error message in a JSON answer. APIs send it in different forms:
+/// - `{"error": "text"}` (Ollama)
+/// - `{"error": {"message": "text"}}` (OpenAI, Anthropic)
+/// - `[{"error": {"message": "text"}}]` (Gemini, OpenAI-compatible endpoint)
+pub fn error_message(json: &Value) -> Option<String> {
+    let json = match json {
+        Value::Array(items) => items.first()?,
+        other => other,
+    };
+    let error = &json["error"];
+    let text = error["message"].as_str().or(error.as_str())?;
+    // Gemini also gives a status name, like INVALID_ARGUMENT.
+    Some(match error["status"].as_str().or(error["type"].as_str()) {
+        Some(status) => format!("{text} ({status})"),
+        None => text.to_string(),
+    })
+}
+
+/// Read the answer of an LLM API as JSON.
+/// If the HTTP status is an error, the error tells the status and the message of the API.
+pub async fn read_json(response: reqwest::Response) -> Result<Value> {
+    let status = response.status();
+    let text = response.text().await?;
+    let json: Option<Value> = serde_json::from_str(&text).ok();
+    if status.is_success() {
+        return json.ok_or_else(|| Error::new(format!("The LLM API did not send JSON: {}", short(&text))));
+    }
+    let message = json.as_ref().and_then(error_message).unwrap_or_else(|| short(&text));
+    Err(Error::new(format!("The LLM API answered HTTP {status}: {message}")))
+}
+
+/// The start of a long text, on one line.
+fn short(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(300) {
+        Some((i, _)) => format!("{}...", &line[..i]),
+        None => line,
+    }
+}
+
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         // Local models on a laptop can be slow.
@@ -252,7 +292,7 @@ impl Ollama {
                 self.base_url
             ))
         })?;
-        let json: Value = response.json().await?;
+        let json = read_json(response).await?;
         Self::parse_response(&json)
     }
 
@@ -339,7 +379,7 @@ impl OpenAiCompatible {
 
     /// Get the text and the numbers from the JSON answer.
     pub fn parse_response(json: &Value) -> Result<Reply> {
-        if let Some(error) = json["error"]["message"].as_str().or(json["error"].as_str()) {
+        if let Some(error) = error_message(json) {
             return Err(Error::new(format!("LLM API error: {error}")));
         }
         let message = &json["choices"][0]["message"];
@@ -374,7 +414,7 @@ impl Llm for OpenAiCompatible {
             .send()
             .await
             .map_err(|e| Error::new(format!("Cannot connect to the LLM API at {}. ({e})", self.base_url)))?;
-        let json: Value = response.json().await?;
+        let json = read_json(response).await?;
         Self::parse_response(&json)
     }
 
@@ -488,7 +528,7 @@ impl Llm for Anthropic {
                 self.base_url
             ))
         })?;
-        let json: Value = response.json().await?;
+        let json = read_json(response).await?;
         Self::parse_response(&json)
     }
 
@@ -550,6 +590,8 @@ pub struct LlmConfig {
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
+    /// The name of the variable that gave the key, for example `GEMINI_API_KEY`.
+    pub api_key_var: Option<String>,
     /// `Some(false)` asks the model not to think. Only for Ollama.
     pub think: Option<bool>,
     /// How long Ollama keeps the model in memory. Only for Ollama.
@@ -585,7 +627,10 @@ impl LlmConfig {
         };
         let (url, model, key_names) = provider.defaults();
         let base_url = get("LLM_BASE_URL").unwrap_or_else(|| url.to_string());
-        let api_key = get("LLM_API_KEY").or_else(|| key_names.iter().find_map(|k| get(k)));
+        let (api_key_var, api_key) = std::iter::once("LLM_API_KEY")
+            .chain(key_names.iter().copied())
+            .find_map(|k| get(k).map(|v| (k.to_string(), v)))
+            .unzip();
         // A cloud API needs a key. A local OpenAI-compatible server (LM Studio, vLLM) does not.
         let local = base_url.contains("localhost") || base_url.contains("127.0.0.1");
         if api_key.is_none() && provider.is_cloud() && !local {
@@ -603,6 +648,7 @@ impl LlmConfig {
             base_url,
             model: get("LLM_MODEL").unwrap_or_else(|| model.to_string()),
             api_key,
+            api_key_var,
             think: match get("LLM_THINK").as_deref().map(str::to_lowercase).as_deref() {
                 None => None,
                 Some("off" | "false" | "0" | "no") => Some(false),
@@ -765,6 +811,38 @@ mod tests {
                 .0
                 .contains("invalid x-api-key")
         );
+    }
+
+    #[test]
+    fn we_find_the_error_message_in_all_forms() {
+        assert_eq!(
+            error_message(&json!({"error": "no model"})).as_deref(),
+            Some("no model")
+        );
+        assert_eq!(
+            error_message(&json!({"error": {"message": "bad key", "type": "authentication_error"}})).as_deref(),
+            Some("bad key (authentication_error)")
+        );
+        // Gemini sends a list.
+        let gemini = json!([{"error": {"code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT"}}]);
+        assert_eq!(
+            error_message(&gemini).as_deref(),
+            Some("API key not valid. (INVALID_ARGUMENT)")
+        );
+        assert!(
+            OpenAiCompatible::parse_response(&gemini)
+                .unwrap_err()
+                .0
+                .contains("API key not valid")
+        );
+        assert_eq!(error_message(&json!({"choices": []})), None);
+    }
+
+    #[test]
+    fn we_remember_which_variable_gave_the_key() {
+        let config = LlmConfig::from_lookup(lookup(&[("LLM_PROVIDER", "gemini"), ("GOOGLE_API_KEY", "k")])).unwrap();
+        assert_eq!(config.api_key_var.as_deref(), Some("GOOGLE_API_KEY"));
+        assert_eq!(LlmConfig::from_lookup(lookup(&[])).unwrap().api_key_var, None);
     }
 
     #[test]
