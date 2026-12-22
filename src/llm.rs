@@ -434,7 +434,9 @@ pub struct Anthropic {
 }
 
 /// The maximum number of output tokens for one answer.
-const ANTHROPIC_MAX_TOKENS: u32 = 2048;
+/// Current Claude models think before they answer, and the thinking tokens count in this limit.
+/// Thus the limit must be larger than the longest answer. We pay only for the tokens that the model writes.
+pub const ANTHROPIC_MAX_TOKENS: u32 = 8192;
 
 impl Anthropic {
     /// `base_url` is the part before `/v1/messages`, for example `https://api.anthropic.com`.
@@ -477,6 +479,21 @@ impl Anthropic {
         if json["type"] == "error" || json["error"].is_object() {
             let message = json["error"]["message"].as_str().unwrap_or("unknown error");
             return Err(Error::new(format!("Anthropic API error: {message}")));
+        }
+        // Check why the model stopped before we use the text.
+        match json["stop_reason"].as_str() {
+            Some("refusal") => {
+                let category = json["stop_details"]["category"].as_str().unwrap_or("no category");
+                return Err(Error::new(format!(
+                    "Claude did not answer this request (refusal: {category}). Write the question in another way."
+                )));
+            }
+            Some("max_tokens") => {
+                return Err(Error::new(format!(
+                    "The answer of Claude stopped at the limit of {ANTHROPIC_MAX_TOKENS} output tokens. The answer is not complete."
+                )));
+            }
+            _ => {}
         }
         let blocks = json["content"]
             .as_array()
@@ -785,12 +802,33 @@ mod tests {
             Message::user("q2"),
         ]);
         assert_eq!(body["model"], "claude");
-        assert_eq!(body["max_tokens"], 2048);
+        assert_eq!(body["max_tokens"], 8192);
         assert_eq!(body["system"][0]["text"], "facts");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(body["messages"].as_array().unwrap().len(), 3);
         assert_eq!(body["messages"][0]["role"], "user");
         assert_eq!(body["messages"][1]["role"], "assistant");
+    }
+
+    #[test]
+    fn a_cut_answer_or_a_refusal_is_an_error() {
+        let cut = json!({
+            "stop_reason": "max_tokens",
+            "content": [{"type": "text", "text": "SELECT ?x WHERE {"}],
+            "usage": {"input_tokens": 10, "output_tokens": 8192}
+        });
+        let e = Anthropic::parse_response(&cut).unwrap_err().0;
+        assert!(e.contains("limit of 8192 output tokens"), "{e}");
+        let refusal = json!({
+            "stop_reason": "refusal",
+            "stop_details": {"type": "refusal", "category": "cyber"},
+            "content": [],
+            "usage": {"input_tokens": 10, "output_tokens": 0}
+        });
+        let e = Anthropic::parse_response(&refusal).unwrap_err().0;
+        assert!(e.contains("refusal: cyber"), "{e}");
+        let ok = json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Hi"}], "usage": {}});
+        assert_eq!(Anthropic::parse_response(&ok).unwrap().text, "Hi");
     }
 
     #[test]

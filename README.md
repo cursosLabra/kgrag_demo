@@ -457,6 +457,8 @@ Notes:
 - `openai` works with all servers that use the OpenAI chat API, for example LM Studio, vLLM and Groq.
 - `gemini` uses the OpenAI-compatible endpoint of Google. Get a key in Google AI Studio.
 - `anthropic` uses the Messages API. It marks the system prompt for the prompt cache.
+  It allows 8192 output tokens, because the thinking of the model counts in this limit.
+  If the answer stops at the limit, or Claude refuses the request, the chat shows an error.
   Thus the class facts are cheaper and faster from the second question.
 - Model names change often. Check the model list of the provider, and set `LLM_MODEL`.
 - A cloud provider needs a key. If the key is missing, the server stops with a clear message.
