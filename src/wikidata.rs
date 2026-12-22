@@ -5,18 +5,15 @@
 //! Later the chat can get more facts about the place from Wikidata.
 
 use crate::error::{Error, Result};
-use crate::graph::{MAX_ROWS, Table, shorten};
 use crate::i18n::Lang;
+use crate::rdf::{MAX_ROWS, Table, shorten};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The start of all Wikidata entity IRIs.
-pub const WD_ENTITY: &str = "http://www.wikidata.org/entity/";
-/// The start of the IRIs for places that are not in Wikidata.
-pub const LOCAL_PLACE: &str = "http://example.org/kg/place/";
+pub use crate::rdf::{LOCAL_PLACE, WD_ENTITY};
 
 const API: &str = "https://www.wikidata.org/w/api.php";
 const SPARQL_ENDPOINT: &str = "https://query.wikidata.org/sparql";

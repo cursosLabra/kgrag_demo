@@ -377,7 +377,7 @@ Other questions:
 
 A clear question needs no LLM call. Then the answer takes some milliseconds.
 A question that the LLM must read needs one short LLM call.
-To add a new type of question, add an intent, a fixed query and a test in `src/graph_qa.rs`.
+To add a new type of question, add an intent, a fixed query and a test in `src/qa/graph_first.rs`.
 
 ## The RAG method: compare with a vector database
 
@@ -747,7 +747,7 @@ The demo has two protections:
 1. If the query fails, the LLM sees the error and tries one more time.
 2. If the query gives no rows, the LLM also gets all the class facts as text.
 
-To add a new type of LLM, implement the `Llm` trait in `src/llm.rs`.
+To add a new type of LLM, implement the `Llm` trait (`src/llm/mod.rs`) in a new file in `src/llm/`.
 The `Anthropic` client is a short example.
 The trait has only two functions.
 
@@ -1216,32 +1216,29 @@ cargo test
 
 ## Project structure
 
-| File                  | Content                                                |
+The code has five layers: base, Knowledge Graph, outside services, question answering and web.
+A layer uses only the layers below it. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+for the layers, the job of each module and how to add a part.
+
+| Folder or file        | Content                                                |
 |-----------------------|--------------------------------------------------------|
-| `src/graph.rs`        | The family Knowledge Graph in Oxigraph.                |
-| `src/graph/courses.rs`| Courses, enrollment, teachers, occupations.            |
-| `src/roster.rs`       | Read the names of a course from a CSV table.           |
+| `src/rdf.rs`          | Namespaces, SPARQL prefixes, the result table. No dependencies. |
+| `src/graph/`          | The family Knowledge Graph in Oxigraph: people, courses, places, merge, text. |
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
-| `src/rules.rs`        | The inference with the family rules (rudof_rl).        |
-| `src/sparql_log.rs`   | The log of the SPARQL queries of the system.           |
-| `rules/family.srl`    | The family rules that OWL cannot express, in SPARQL 1.2 RL. |
+| `src/rules.rs`, `src/owl.rs` | The inference: OWL axioms to SPARQL 1.2 RL rules, run by rudof_rl. |
 | `ontology/family.ttl` | The OWL ontology, with mappings to schema.org.         |
-| `src/owl.rs`          | Translate the OWL axioms to SPARQL 1.2 RL rules.       |
-| `src/wikidata.rs`     | Places and the Wikidata API client.                    |
-| `src/llm.rs`          | The `Llm` trait and the Ollama, OpenAI and Anthropic clients. |
-| `src/chat.rs`         | The chat engine, the prompts, the methods and the step times. |
-| `src/debug.rs`        | The debug tool for the LLM settings.                   |
-| `src/i18n.rs`         | The languages, the content negotiation and the Spanish texts. |
-| `src/rag.rs`          | The RAG method: texts from the graph, the vector index, the search. |
-| `src/embed.rs`        | The embedding models: Ollama, or a word count with no model. |
-| `src/grounding.rs`    | The grounding phase: list the facts of an answer, check them, explain them. |
-| `src/wikidata_qa.rs`  | The Wikidata SPARQL method: link the names, check and repair the query. |
-| `src/graph_qa.rs`     | The graph-first method: read the question, fixed queries, the answer. |
-| `src/checks.rs`       | The regions of the birth places, from Wikidata. |
+| `rules/family.srl`    | The family rules that OWL cannot express, in SPARQL 1.2 RL. |
+| `src/sparql_log.rs`   | The log of the SPARQL queries of the system.           |
+| `src/roster.rs`       | Read the names of a course from a CSV table.           |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |
-| `src/web/mod.rs`      | The web routes.                                        |
-| `src/web/html.rs`     | The HTML pages.                                        |
-| `src/web/people.rs`   | The pages for people, courses, the CSV import and the Wikidata pickers. |
+| `src/llm/`            | The `Llm` trait, the clients (Ollama, OpenAI-compatible, Anthropic), the settings, the model list and the debug tool. |
+| `src/wikidata.rs`     | Places and the Wikidata API client.                    |
+| `src/embed.rs`        | The embedding models: Ollama, or a word count with no model. |
+| `src/regions.rs`      | The regions of the birth places, from Wikidata.        |
+| `src/qa/`             | Question answering: the chat engine, one file for each method, the grounding phase. |
+| `src/web/`            | The web server: one handler file for each group of pages. |
+| `src/web/html/`       | The HTML pages: one file for each group of pages.      |
+| `src/i18n.rs`         | The languages, the content negotiation and the Spanish texts. |
 | `src/config.rs`       | The settings from environment variables.               |
 | `src/fakes.rs`        | Fake services for tests.                               |
 | `examples/demo.ttl`   | Fictional demo data.                                   |

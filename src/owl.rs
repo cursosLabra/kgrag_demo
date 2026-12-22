@@ -23,12 +23,11 @@
 //! are documentation. With `include_mappings`, they also become rules.
 
 use crate::error::{Error, Result};
-use crate::graph::KG;
+use crate::rdf::KG;
 use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::{NamedOrBlankNode, Term};
 
-/// The namespace of schema.org.
-pub const SCHEMA_NS: &str = SCHEMA;
+pub use crate::rdf::SCHEMA_NS;
 
 /// Only the rules for the mappings to schema.org, with their axioms. The Rules page shows them.
 pub fn mapping_rules() -> Result<String> {
@@ -50,7 +49,7 @@ const OWL: &str = "http://www.w3.org/2002/07/owl#";
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
-const SCHEMA: &str = "https://schema.org/";
+const SCHEMA: &str = SCHEMA_NS;
 
 /// One axiom that the translator knows. The strings are full IRIs.
 #[derive(Debug, Clone, PartialEq)]

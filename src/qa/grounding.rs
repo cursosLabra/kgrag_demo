@@ -14,12 +14,12 @@
 //! 5. If a fact is wrong or people are missing, the LLM writes the answer
 //!    again with the report. The code checks the new answer too.
 
-use crate::chat::{ANSWER_PROMPT, ChatEngine, Trace, Turn};
 use crate::error::Result;
 use crate::graph::{PERSON, Person, Table, normalize};
-use crate::graph_qa::{Rel, detect_lang, membership_query, relation_by_key};
 use crate::i18n::{Lang, tr, trf};
 use crate::llm::Message;
+use crate::qa::graph_first::{Rel, detect_lang, membership_query, relation_by_key};
+use crate::qa::{ANSWER_PROMPT, ChatEngine, Trace, Turn};
 use crate::rules::{bind_var, rules_for};
 use crate::sparql_log::{LoggedQuery, Target};
 use crate::wikidata::{WD_ENTITY, is_qid, qid_from_iri};
@@ -1095,9 +1095,9 @@ fn short(iri: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::Mode;
     use crate::fakes::{FakeLlm, FakeWikidata, fake_hierarchy, lima, madrid, seville};
     use crate::graph::FamilyGraph;
+    use crate::qa::Mode;
     use crate::relation::{Gender, Kind, Relation};
     use std::sync::Arc;
 

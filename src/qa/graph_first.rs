@@ -19,11 +19,11 @@
 //! For a question that needs no class data, the LLM answers. For a question
 //! that has no fixed query, the chat uses the SPARQL method.
 
-use crate::chat::{ANSWER_PROMPT, ChatEngine, MAX_HISTORY, Mode, Trace, Turn};
 use crate::error::Result;
 use crate::graph::{Person, Table, normalize};
 use crate::i18n::{Lang, tr, trf};
 use crate::llm::Message;
+use crate::qa::{ANSWER_PROMPT, ChatEngine, MAX_HISTORY, Mode, Trace, Turn};
 use crate::sparql_log::{LoggedQuery, Target};
 use crate::wikidata::{is_qid, qid_from_iri};
 use serde_json::Value;
@@ -1132,9 +1132,9 @@ fn distinct(items: impl Iterator<Item = String>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::Mode;
     use crate::fakes::{FakeLlm, FakeWikidata, lima, madrid, seville};
     use crate::graph::FamilyGraph;
+    use crate::qa::Mode;
     use crate::relation::{Gender, Kind, Relation, Side};
     use std::sync::Arc;
 

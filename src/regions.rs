@@ -1,7 +1,7 @@
 //! The regions of the birth places, from Wikidata.
 //!
 //! The graph keeps them as `kg:locatedIn` links. Thus a question like
-//! "Who was born in Andalucía?" works. The module `grounding` checks the facts of the answers.
+//! "Who was born in Andalucía?" works. The module `qa::grounding` checks the facts of the answers.
 
 use crate::error::Result;
 use crate::graph::FamilyGraph;

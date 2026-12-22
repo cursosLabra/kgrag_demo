@@ -7,8 +7,8 @@
 //!   Tests use it. It also works with no Ollama, but it does not know synonyms.
 
 use crate::error::{Error, Result};
-use crate::graph::normalize;
 use crate::llm::read_json;
+use crate::rdf::normalize;
 use async_trait::async_trait;
 use serde_json::json;
 use std::time::Duration;

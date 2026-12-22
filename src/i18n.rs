@@ -1276,14 +1276,33 @@ mod tests {
     #[test]
     fn all_the_texts_in_the_code_have_a_translation() {
         let files = [
-            include_str!("web/html.rs"),
+            include_str!("web/html/mod.rs"),
+            include_str!("web/html/person.rs"),
+            include_str!("web/html/diagrams.rs"),
+            include_str!("web/html/chat.rs"),
+            include_str!("web/html/llm_debug.rs"),
+            include_str!("web/html/rules.rs"),
+            include_str!("web/html/sparql.rs"),
             include_str!("web/mod.rs"),
+            include_str!("web/family.rs"),
+            include_str!("web/chat.rs"),
+            include_str!("web/knowledge.rs"),
+            include_str!("web/llm_debug.rs"),
             include_str!("web/people.rs"),
-            include_str!("checks.rs"),
-            include_str!("chat.rs"),
+            include_str!("web/courses.rs"),
+            include_str!("web/html/people.rs"),
+            include_str!("web/html/courses.rs"),
+            include_str!("regions.rs"),
             include_str!("viz.rs"),
-            include_str!("graph_qa.rs"),
-            include_str!("grounding.rs"),
+            include_str!("qa/mod.rs"),
+            include_str!("qa/engine.rs"),
+            include_str!("qa/turn.rs"),
+            include_str!("qa/facts.rs"),
+            include_str!("qa/sparql.rs"),
+            include_str!("qa/graph_first.rs"),
+            include_str!("qa/rag.rs"),
+            include_str!("qa/wikidata.rs"),
+            include_str!("qa/grounding.rs"),
         ];
         let mut missing: Vec<String> = Vec::new();
         for file in files {

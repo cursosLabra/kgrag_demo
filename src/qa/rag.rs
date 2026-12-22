@@ -13,11 +13,11 @@
 //! The LLM sees only some texts. Thus questions about many persons can fail.
 //! The compare page shows the difference with the graph-first method.
 
-use crate::chat::{ANSWER_PROMPT, ChatEngine, MAX_HISTORY, Mode, Trace, Turn};
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::graph::{FamilyGraph, Person};
 use crate::llm::Message;
+use crate::qa::{ANSWER_PROMPT, ChatEngine, MAX_HISTORY, Mode, Trace, Turn};
 use crate::wikidata::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};

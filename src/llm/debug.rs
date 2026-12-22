@@ -9,7 +9,7 @@
 //! The API key never goes to the page. We show only where it comes from and its length.
 //! The page cannot change the address of the API. It uses only the server settings.
 
-use crate::llm::{Anthropic, LlmConfig, Message, Ollama, OpenAiCompatible, Provider, error_message};
+use super::{Anthropic, LlmConfig, Message, Ollama, OpenAiCompatible, Provider, error_message};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 

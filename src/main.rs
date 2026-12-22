@@ -89,8 +89,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             // The main model (as before), then the other local models, one after the other.
             // We do not send test requests to the other cloud APIs: they can charge for them.
             for (_, model) in warm.models.iter().enumerate().filter(|(i, m)| *i == 0 || !m.cloud) {
-                let Some(engine) = &model.engine else { continue };
-                match engine.warm_up().await {
+                let Some(llm) = &model.llm else { continue };
+                match warm.engine.with_llm(llm.clone()).warm_up().await {
                     Ok(text) => println!("{}: {text}", model.name),
                     Err(e) => println!("LLM warm-up failed for {}: {e}", model.name),
                 }

@@ -13,13 +13,13 @@
 //!    and writes the query again (two times at most).
 //! 4. The LLM writes the answer with the class facts and the results from Wikidata.
 
-use crate::chat::extract_sparql;
-use crate::chat::{ChatEngine, Mode, Trace, Turn};
 use crate::error::Result;
 use crate::graph::normalize;
-use crate::graph_qa::detect_lang;
 use crate::i18n::Lang;
 use crate::llm::Message;
+use crate::qa::graph_first::detect_lang;
+use crate::qa::sparql::extract_sparql;
+use crate::qa::{ChatEngine, Mode, Trace, Turn};
 use crate::wikidata::{check_query, is_pid, is_qid};
 use std::collections::BTreeSet;
 use std::time::Instant;
