@@ -301,31 +301,60 @@ On the Compare page, choose "Graph first" in A and "RAG" in B. Ask the same ques
 - **Flexibility.** RAG can answer questions that have no fixed query.
   The graph-first method then uses the SPARQL method.
 
-## The strict method: check the facts
+## The grounding phase: check the facts and explain them
 
-An LLM can make mistakes.
-For example, it can say that a person from Peru was born in Andalusia.
-The strict method checks the answer before it shows it.
+An LLM can make mistakes. For example, it can say that a person from Peru was born in Andalusia,
+or forget a person in a list. The grounding phase checks the answer in the Knowledge Graphs.
 
-On the chat page, set "Method" to **Strict**. These are the steps:
+On the chat page, select **Ground the answer**. On the compare page, each panel has the same box.
+It works with the SPARQL, RAG and fast methods. The graph-first method needs no grounding:
+the code writes its facts from the graph.
 
-1. The LLM gets all the class facts and the regions of each birth place.
-2. The LLM writes the answer. After the answer, it lists its claims:
-   - `BORN | Paco | Andalusia`
-   - `IN | Seville | Andalusia`
-3. The code checks each claim. It does not use the LLM for this.
-   It asks Wikidata now for the regions of the birth place.
-   If Wikidata does not answer, it uses the copy in the graph.
-4. Each claim gets a result: VERIFIED, WRONG or CANNOT CHECK.
-5. If a claim is WRONG, the LLM gets the results and writes the answer again.
-6. The code checks the new answer. If a fact is still wrong, the answer shows a warning.
+1. The method writes the answer, as usual.
+2. The LLM lists the facts of the answer as JSON (one short LLM call). It does not add facts.
+3. The code checks each fact. It does not use the LLM for this.
 
-Open "How I found this" to see the claims, the evidence and the first answer.
+   | Fact | Example | Where the code checks it |
+   |------|---------|--------------------------|
+   | `born` | Ana was born in Andalusia | Class graph (`kg:bornIn`, `kg:locatedIn`), then Wikidata |
+   | `located` | Seville is in Andalusia | Class graph, then Wikidata (P131, P17, P30, P361) |
+   | `relation` | Rosa is the grandmother of Ana | Class graph, with the family rules |
+   | `student` | Luis is a student | Class graph (`kg:Student`) |
+   | `count` | 3 people were born in Spain | Class graph, with the regions |
+   | `capital` | Lima is the capital of Peru | Wikidata (P36) |
+
+4. If the code understands the question, it also runs the fixed query of the graph-first method.
+   Then it finds the people that the answer forgot.
+5. Each fact gets a result: VERIFIED, WRONG, CANNOT CHECK or MISSING.
+6. If a fact is WRONG or a person is MISSING, the LLM gets the report and writes the answer again.
+   The code checks the new answer too. If it is still wrong, the answer shows a warning.
+
+Each check has an **explanation**. Each step of the explanation tells where it comes from:
+
+- *declared by the class*: a fact that the class added, for example `Ana kg:hasParent Juan`.
+- *inferred by a family rule*: the rule, and the facts that the rule used. For example:
+
+  ```
+  Ana kg:hasGrandmother Rosa.   Rule: RULE { ?x kg:hasGrandmother ?g } WHERE { ?x kg:hasGrandparent ?g . ?g kg:gender "female" }
+      Ana kg:hasGrandparent Rosa.   Rule: RULE { ?x kg:hasGrandparent ?g } WHERE { ?x kg:hasParent ?p . ?p kg:hasParent ?g }
+          Ana kg:hasParent Juan          (declared by the class)
+          Juan kg:hasParent Rosa         (declared by the class)
+      Rosa kg:gender "female"            (declared by the class)
+  ```
+
+  The rule engine does not keep the reason of each inferred triple. Thus the code finds it:
+  it runs the body of the rule as a query, with the subject and the object of the triple.
+- *Wikidata*: the regions of a place, or a fact like the capital of a country.
+- *class graph*: the result of a query.
+
+"Open the query" opens the query of the check on the SPARQL page.
+
+Cost: one more LLM call to list the facts. If the answer needs a correction, two more LLM calls.
+The checks in the graph take some milliseconds.
 
 Limits:
-- The code checks only facts about birth places.
-- It cannot see a fact that the LLM does not put in the claims.
-- A small model sometimes writes the claims in a wrong format. Then the code cannot check them.
+- The code checks only the six types of facts. Other facts get no check.
+- A small model can forget a fact in the list. Then the code does not check it.
 
 ## Compare two questions
 
@@ -335,7 +364,7 @@ Click "Ask both". The two questions start at the same time.
 
 Use it to:
 - Ask the same question in two ways, for example in English and in Spanish.
-- Ask the same question with two methods, for example Fast and Strict.
+- Ask the same question with two methods, for example RAG with grounding and the graph-first method.
 
 The compare page does not change the chat conversation.
 Ollama answers the two questions in parallel only with `OLLAMA_NUM_PARALLEL=2`.
@@ -778,7 +807,8 @@ The page `/sparql` has three parts.
 2. Examples. Each example opens in the editor.
 3. The queries of the system. The last 30 SPARQL queries that the system ran:
    - The query that the LLM wrote in the chat, and the corrected query after an error.
-   - The Wikidata queries for the regions of the birth places, also in the strict checks.
+   - The Wikidata queries for the regions of the birth places.
+   - The queries of the grounding phase ("Grounding: ...").
 
    For each query, the page shows the source, the time, and the number of results or the error.
    "Open in the editor" runs the same query again. Thus you can change it and see what happens.
@@ -866,8 +896,9 @@ cargo test
 | `src/i18n.rs`         | The languages, the content negotiation and the Spanish texts. |
 | `src/rag.rs`          | The RAG method: texts from the graph, the vector index, the search. |
 | `src/embed.rs`        | The embedding models: Ollama, or a word count with no model. |
+| `src/grounding.rs`    | The grounding phase: list the facts of an answer, check them, explain them. |
 | `src/graph_qa.rs`     | The graph-first method: read the question, fixed queries, the answer. |
-| `src/checks.rs`       | The regions from Wikidata and the check of the claims. |
+| `src/checks.rs`       | The regions of the birth places, from Wikidata. |
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |
 | `src/web/mod.rs`      | The web routes.                                        |
 | `src/web/html.rs`     | The HTML pages.                                        |

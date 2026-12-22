@@ -508,6 +508,9 @@ struct AskForm {
     question: String,
     #[serde(default)]
     mode: String,
+    /// "1" to check the facts of the answer (the grounding phase).
+    #[serde(default)]
+    ground: String,
 }
 
 async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect {
@@ -516,7 +519,11 @@ async fn ask(State(app): State<AppState>, Form(form): Form<AskForm>) -> Redirect
         // We do not keep the lock while the LLM works.
         let history = app.turns.lock().await.clone();
         let mode = Mode::from_key(&form.mode);
-        match app.engine.ask_with(&history, question, mode).await {
+        match app
+            .engine
+            .ask_grounded(&history, question, mode, form.ground == "1")
+            .await
+        {
             Ok(turn) => app.turns.lock().await.push(turn),
             Err(e) => *app.chat_error.lock().await = Some(e.to_string()),
         }
@@ -535,7 +542,8 @@ async fn compare_ask(State(app): State<AppState>, lang: Lang, Form(form): Form<A
     if question.is_empty() {
         return (StatusCode::BAD_REQUEST, tr_dynamic(lang, "Write a question first.")).into_response();
     }
-    match app.engine.ask_with(&[], question, Mode::from_key(&form.mode)).await {
+    let mode = Mode::from_key(&form.mode);
+    match app.engine.ask_grounded(&[], question, mode, form.ground == "1").await {
         Ok(turn) => Html(html::answer_block(lang, &turn)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, tr_dynamic(lang, &e.0)).into_response(),
     }

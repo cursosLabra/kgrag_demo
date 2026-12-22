@@ -136,14 +136,25 @@ pub struct FakeWikidata {
 impl PlaceService for FakeWikidata {
     async fn search(&self, text: &str) -> Result<Vec<Candidate>> {
         if text.to_lowercase().contains("madrid") {
-            Ok(vec![Candidate {
+            return Ok(vec![Candidate {
                 qid: "Q2807".into(),
                 label: "Madrid".into(),
                 description: "capital of Spain".into(),
-            }])
-        } else {
-            Ok(vec![])
+            }]);
         }
+        // The other places: only the exact name, in English or in Spanish.
+        let wanted = crate::graph::normalize(text);
+        let mut known: Vec<Place> = vec![seville(), lima()];
+        known.extend(fake_hierarchy().places.into_values());
+        Ok(known
+            .into_iter()
+            .filter(|p| p.names().iter().any(|n| crate::graph::normalize(n) == wanted))
+            .map(|p| Candidate {
+                qid: p.qid().unwrap_or_default().to_string(),
+                label: p.label.clone(),
+                description: String::new(),
+            })
+            .collect())
     }
 
     async fn place(&self, qid: &str) -> Result<Place> {
@@ -173,6 +184,20 @@ impl PlaceService for FakeWikidata {
             return Ok(crate::graph::Table {
                 columns: vec!["place".into()],
                 rows,
+            });
+        }
+        // The capital (P36): Lima for Peru, Madrid for Spain.
+        if query.contains("wdt:P36") {
+            let capital = if query.contains("wd:Q419 ") {
+                Some("wd:Q2868")
+            } else if query.contains("wd:Q29 ") {
+                Some("wd:Q2807")
+            } else {
+                None
+            };
+            return Ok(crate::graph::Table {
+                columns: vec!["capital".into()],
+                rows: capital.map(|c| vec![vec![c.to_string()]]).unwrap_or_default(),
             });
         }
         if query.contains("wd:Q2807") {

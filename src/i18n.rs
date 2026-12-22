@@ -344,10 +344,6 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Fast: all facts as text (1 LLM call)",
         "Rápido: todos los hechos como texto (1 llamada al LLM)",
     ),
-    (
-        "Strict: facts as text, then check the facts with Wikidata (1 or 2 LLM calls)",
-        "Estricto: hechos como texto y comprobación con Wikidata (1 o 2 llamadas al LLM)",
-    ),
     // Times and steps
     ("Time: {total} (LLM: {llm})", "Tiempo: {total} (LLM: {llm})"),
     ("Time: {total}", "Tiempo: {total}"),
@@ -396,6 +392,116 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("Similarity", "Similitud"),
     ("Text", "Texto"),
+    // The grounding phase
+    (
+        "The answer had no facts that the code can check.",
+        "La respuesta no tenía hechos que el código pueda comprobar.",
+    ),
+    ("Open the query", "Abrir la consulta"),
+    ("Fact", "Hecho"),
+    ("Explanation", "Explicación"),
+    (
+        "The LLM listed the facts of the answer. The code checked each fact in the class graph (with the family rules) and in Wikidata.",
+        "El LLM listó los hechos de la respuesta. El código comprobó cada hecho en el grafo de la clase (con las reglas familiares) y en Wikidata.",
+    ),
+    (
+        "Some facts were wrong or missing. The LLM wrote the answer again with the check report. This was the first answer:",
+        "Algunos hechos eran incorrectos o faltaban. El LLM escribió la respuesta otra vez con el informe de la comprobación. Esta fue la primera respuesta:",
+    ),
+    ("Ground the answer", "Comprobar la respuesta"),
+    (
+        "Check the facts of the answer in the class graph and in Wikidata, with explanations. Not for the graph-first method: it writes only facts of the graph.",
+        "Comprueba los hechos de la respuesta en el grafo de la clase y en Wikidata, con explicaciones. No para el método «primero el grafo»: solo escribe hechos del grafo.",
+    ),
+    ("Grounding: {summary}", "Comprobación: {summary}"),
+    ("MISSING", "FALTA"),
+    ("declared by the class", "declarado por la clase"),
+    ("inferred by a family rule", "inferido por una regla familiar"),
+    ("class graph", "grafo de la clase"),
+    (
+        "Some facts in this answer are still wrong or incomplete. See the checks.",
+        "Algunos hechos de esta respuesta todavía son incorrectos o incompletos. Mira las comprobaciones.",
+    ),
+    (
+        "{relative} is the {relation} of {person}",
+        "{relative} es {relation} de {person}",
+    ),
+    ("{person} is a student", "{person} es estudiante"),
+    (
+        "{n} students were born in {place}",
+        "{n} estudiantes nacieron en {place}",
+    ),
+    ("{n} people were born in {place}", "{n} personas nacieron en {place}"),
+    (
+        "{city} is the capital of {country}",
+        "{city} es la capital de {country}",
+    ),
+    (
+        "{facts} facts: {ok} verified, {wrong} wrong, {unknown} cannot check. Missing people: {missing}.",
+        "{facts} hechos: {ok} verificados, {wrong} incorrectos, {unknown} sin comprobar. Personas que faltan: {missing}.",
+    ),
+    ("{name} is not in the answer", "{name} no está en la respuesta"),
+    (
+        "The fixed query of the graph-first method gives: {names}.",
+        "La consulta fija del método «primero el grafo» da: {names}.",
+    ),
+    (
+        "{place} is in: {regions} (kg:locatedIn, from Wikidata).",
+        "{place} está en: {regions} (kg:locatedIn, de Wikidata).",
+    ),
+    (
+        "{name} was born in {place} (kg:bornIn).",
+        "{name} nació en {place} (kg:bornIn).",
+    ),
+    (
+        "Wikidata: {place} is in {region}.",
+        "Wikidata: {place} está en {region}.",
+    ),
+    (
+        "Wikidata: {place} is not in {region}.",
+        "Wikidata: {place} no está en {region}.",
+    ),
+    (
+        "{place} is not {region}, and it is not in {region}.",
+        "{place} no es {region} y no está en {region}.",
+    ),
+    (
+        "The graph gives these {relation} of {name}: {names}.",
+        "El grafo da estos {relation} de {name}: {names}.",
+    ),
+    ("Rule: {rule}", "Regla: {rule}"),
+    (
+        "{name} (person:{id}) has the type kg:Student.",
+        "{name} (person:{id}) tiene el tipo kg:Student.",
+    ),
+    (
+        "{name} is in the graph, but not as a student.",
+        "{name} está en el grafo, pero no como estudiante.",
+    ),
+    (
+        "The graph has {n} students born in {place}.",
+        "El grafo tiene {n} estudiantes nacidos en {place}.",
+    ),
+    (
+        "The graph has {n} people born in {place}.",
+        "El grafo tiene {n} personas nacidas en {place}.",
+    ),
+    (
+        "Wikidata: the capital (P36) of {country} is {capital}.",
+        "Wikidata: la capital (P36) de {country} es {capital}.",
+    ),
+    (
+        "LLM lists the facts of the answer",
+        "El LLM lista los hechos de la respuesta",
+    ),
+    (
+        "Code checks the facts in the graph and in Wikidata",
+        "El código comprueba los hechos en el grafo y en Wikidata",
+    ),
+    (
+        "Graph finds the people that the answer forgot",
+        "El grafo encuentra las personas que la respuesta olvidó",
+    ),
     // The graph-first method
     (
         "Graph first: the code finds the answer in the graph and Wikidata (0 or 1 LLM calls)",
@@ -483,28 +589,12 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("born in {place}", "nació en {place}"),
     ("LLM writes the answer", "El LLM escribe la respuesta"),
-    (
-        "LLM writes the answer and its claims",
-        "El LLM escribe la respuesta y sus afirmaciones",
-    ),
-    (
-        "Code checks the claims with Wikidata",
-        "El código comprueba las afirmaciones con Wikidata",
-    ),
     ("LLM corrects the answer", "El LLM corrige la respuesta"),
-    (
-        "Code checks the new claims",
-        "El código comprueba las nuevas afirmaciones",
-    ),
     // How I found this
     ("How I found this", "Cómo lo encontré"),
     (
         "Fast method: the LLM got all the class facts as text. There was no SPARQL query and no Wikidata call.",
         "Método rápido: el LLM recibió todos los hechos de la clase como texto. No hubo consulta SPARQL ni llamada a Wikidata.",
-    ),
-    (
-        "Strict method: the LLM got all the class facts as text. It listed the facts of its answer. The code checked each fact with Wikidata.",
-        "Método estricto: el LLM recibió todos los hechos de la clase como texto. Hizo una lista de los hechos de su respuesta. El código comprobó cada hecho con Wikidata.",
     ),
     (
         "1. The LLM wrote this SPARQL query:",
@@ -523,36 +613,12 @@ pub const CATALOG: &[(&str, &str)] = &[
         "4. The query gave no rows. The LLM also got all the class facts as text.",
         "4. La consulta no dio filas. El LLM también recibió todos los hechos de la clase como texto.",
     ),
-    (
-        "The answer had no facts about birth places to check.",
-        "La respuesta no tenía datos sobre lugares de nacimiento que comprobar.",
-    ),
     ("Check", "Comprobación"),
-    ("Claim", "Afirmación"),
-    ("Evidence", "Evidencia"),
     ("VERIFIED", "VERIFICADO"),
     ("WRONG", "FALSO"),
     ("CANNOT CHECK", "NO SE PUEDE COMPROBAR"),
-    (
-        "Some facts were wrong. The LLM wrote the answer again. This was the first answer:",
-        "Algunos hechos eran falsos. El LLM escribió la respuesta otra vez. Esta fue la primera respuesta:",
-    ),
-    (
-        "Checks: {ok} verified, {wrong} wrong.",
-        "Comprobaciones: {ok} verificadas, {wrong} falsas.",
-    ),
     ("{person} was born in {place}", "{person} nació en {place}"),
     ("{place} is in {region}", "{place} está en {region}"),
-    ("{person} was born in {place}.", "{person} nació en {place}."),
-    (
-        "{place} is in: {list} ({source}).",
-        "{place} está en: {list} ({source}).",
-    ),
-    (
-        "{place} has no larger places in {source}.",
-        "{place} no tiene lugares más grandes en {source}.",
-    ),
-    ("It is not in {region}.", "No está en {region}."),
     (
         "The graph has no person with the name {name}.",
         "El grafo no tiene ninguna persona con el nombre {name}.",
@@ -561,11 +627,6 @@ pub const CATALOG: &[(&str, &str)] = &[
         "The graph has no birth place for {name}.",
         "El grafo no tiene lugar de nacimiento para {name}.",
     ),
-    (
-        "The graph has no place with the name {name}.",
-        "El grafo no tiene ningún lugar con el nombre {name}.",
-    ),
-    ("the stored copy of Wikidata", "la copia guardada de Wikidata"),
     // Compare
     ("Compare two questions", "Comparar dos preguntas"),
     (
@@ -799,10 +860,6 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Chat: la consulta corregida del LLM",
     ),
     ("Regions of the birth places", "Regiones de los lugares de nacimiento"),
-    (
-        "Strict check: the regions of a place",
-        "Comprobación estricta: las regiones de un lugar",
-    ),
 ];
 
 #[cfg(test)]
@@ -871,6 +928,7 @@ mod tests {
             include_str!("chat.rs"),
             include_str!("viz.rs"),
             include_str!("graph_qa.rs"),
+            include_str!("grounding.rs"),
         ];
         let mut missing: Vec<String> = Vec::new();
         for file in files {

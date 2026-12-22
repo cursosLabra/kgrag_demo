@@ -16,6 +16,7 @@ pub mod error;
 pub mod fakes;
 pub mod graph;
 pub mod graph_qa;
+pub mod grounding;
 pub mod i18n;
 pub mod llm;
 pub mod rag;

@@ -365,22 +365,45 @@ async fn a_compare_answer_does_not_change_the_chat() {
 }
 
 #[tokio::test]
-async fn the_strict_method_shows_the_checks() {
+async fn the_grounding_phase_corrects_the_answer_and_explains_the_checks() {
     use kgrag_demo::fakes::{lima, seville};
     let (state, router) = app(&[
-        "Paco and Luis.\nCLAIMS\nBORN | Paco | Andalusia\nBORN | Luis | Andalusia",
-        "Paco.\nCLAIMS\nBORN | Paco | Andalusia",
+        // 1. The fast method answers. Luis is wrong: he was born in Lima.
+        "Paco and Luis were born in Andalusia.",
+        // 2. The LLM lists the facts.
+        r#"{"facts": [{"type": "born", "person": "Paco", "place": "Andalusia"}, {"type": "born", "person": "Luis", "place": "Andalusia"}]}"#,
+        // 3. The LLM corrects the answer with the report.
+        "Paco was born in Andalusia.",
+        // 4. The LLM lists the facts of the new answer.
+        r#"{"facts": [{"type": "born", "person": "Paco", "place": "Andalusia"}]}"#,
     ]);
     let paco = state.graph.add_student("Paco").unwrap();
     state.graph.set_birth_place(&paco, &seville()).unwrap();
     let luis = state.graph.add_student("Luis").unwrap();
     state.graph.set_birth_place(&luis, &lima()).unwrap();
-    let (_, html) = post_body(&router, "/compare/ask", "question=Andaluc%C3%ADa%3F&mode=verified").await;
-    assert!(html.contains(r#"<div class="a">Paco.</div>"#), "{html}");
-    assert!(html.contains("VERIFIED"));
+    let form = "question=Who+was+born+in+Andaluc%C3%ADa%3F&mode=facts&ground=1";
+    let (status, html) = post_body(&router, "/compare/ask", form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains(r#"<div class="a">Paco was born in Andalusia.</div>"#),
+        "{html}"
+    );
+    assert!(html.contains("Grounding: 1 facts: 1 verified, 0 wrong, 0 cannot check. Missing people: 0."));
     assert!(html.contains("This was the first answer"));
-    assert!(html.contains("Paco and Luis."));
-    assert!(html.contains("Checks: 1 verified, 0 wrong."));
+    assert!(html.contains("Paco and Luis were born in Andalusia."));
+    // The explanation of the first check of Luis: the graph and the regions.
+    assert!(html.contains("Luis was born in Lima (wd:Q2868) (kg:bornIn)."), "{html}");
+    assert!(html.contains("Lima is in: Peru, South America (kg:locatedIn, from Wikidata)."));
+    assert!(html.contains("declared by the class"));
+    assert!(html.contains("Open the query"));
+}
+
+#[tokio::test]
+async fn with_no_grounding_the_answer_is_not_checked() {
+    let (state, router) = app(&["Paco."]);
+    state.graph.add_student("Paco").unwrap();
+    let (_, html) = post_body(&router, "/compare/ask", "question=Who%3F&mode=facts").await;
+    assert!(!html.contains("Grounding:"), "{html}");
 }
 
 #[tokio::test]
@@ -511,29 +534,32 @@ async fn the_family_and_the_places_are_in_spanish() {
 }
 
 #[tokio::test]
-async fn the_strict_checks_are_in_spanish() {
-    use kgrag_demo::fakes::{lima, seville};
+async fn the_grounding_is_in_spanish_and_finds_missing_people() {
+    use kgrag_demo::fakes::seville;
     let (state, router) = app(&[
-        "Paco y Luis.\nCLAIMS\nBORN | Paco | Andalucía\nBORN | Luis | Andalucía",
-        "Paco.\nCLAIMS\nBORN | Paco | Andalucía",
+        "Paco nació en Andalucía.",
+        r#"{"facts": [{"type": "born", "person": "Paco", "place": "Andalucía"}]}"#,
+        "Paco y Lola nacieron en Andalucía.",
+        r#"{"facts": [{"type": "born", "person": "Paco", "place": "Andalucía"}, {"type": "born", "person": "Lola", "place": "Andalucía"}]}"#,
     ]);
-    let paco = state.graph.add_student("Paco").unwrap();
-    state.graph.set_birth_place(&paco, &seville()).unwrap();
-    let luis = state.graph.add_student("Luis").unwrap();
-    state.graph.set_birth_place(&luis, &lima()).unwrap();
+    for name in ["Paco", "Lola"] {
+        let id = state.graph.add_student(name).unwrap();
+        state.graph.set_birth_place(&id, &seville()).unwrap();
+    }
     let request = Request::post("/compare/ask?lang=es")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("question=Andaluc%C3%ADa%3F&mode=verified"))
+        .body(Body::from(
+            "question=%C2%BFQui%C3%A9n+naci%C3%B3+en+Andaluc%C3%ADa%3F&mode=facts&ground=1",
+        ))
         .unwrap();
     let html = text_of(router.clone().oneshot(request).await.unwrap()).await;
-    assert!(html.contains("VERIFICADO"), "{html}");
-    assert!(html.contains("Paco nació en Andalucía"));
-    assert!(
-        html.contains("Paco nació en Sevilla. Sevilla está en: Andalucía, España, Europa (Wikidata)."),
-        "{html}"
-    );
-    assert!(html.contains("El LLM escribe la respuesta y sus afirmaciones"));
-    assert!(html.contains("Comprobaciones: 1 verificadas, 0 falsas."));
+    // The first answer forgot Lola. The fixed query of the graph-first method found her.
+    assert!(html.contains("FALTA"), "{html}");
+    assert!(html.contains("Lola no está en la respuesta"));
+    assert!(html.contains("La consulta fija del método «primero el grafo» da: Lola, Paco."));
+    assert!(html.contains("Paco y Lola nacieron en Andalucía."));
+    assert!(html.contains("VERIFICADO"));
+    assert!(html.contains("El LLM lista los hechos de la respuesta"));
 }
 
 /// A fake Gemini API: it accepts only the key "AIzaGOOD".

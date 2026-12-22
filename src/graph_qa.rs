@@ -44,6 +44,34 @@ pub struct Rel {
 }
 
 impl Rel {
+    /// The name of one relative of this type, for example "grandmother" or "abuela".
+    pub fn singular(&self, lang: Lang) -> &'static str {
+        let (en, es) = match self.key {
+            "father" => ("father", "padre"),
+            "mother" => ("mother", "madre"),
+            "parent" => ("parent", "padre o madre"),
+            "brother" => ("brother", "hermano"),
+            "sister" => ("sister", "hermana"),
+            "sibling" => ("sibling", "hermano o hermana"),
+            "son" => ("son", "hijo"),
+            "daughter" => ("daughter", "hija"),
+            "child" => ("child", "hijo o hija"),
+            "grandfather" => ("grandfather", "abuelo"),
+            "grandmother" => ("grandmother", "abuela"),
+            "grandparent" => ("grandparent", "abuelo o abuela"),
+            "uncle" => ("uncle", "tío"),
+            "aunt" => ("aunt", "tía"),
+            "uncle_or_aunt" => ("uncle or aunt", "tío o tía"),
+            "cousin" => ("cousin", "primo o prima"),
+            "ancestor" => ("ancestor", "antepasado"),
+            _ => ("descendant", "descendiente"),
+        };
+        match lang {
+            Lang::En => en,
+            Lang::Es => es,
+        }
+    }
+
     /// The name of the relation for answers, in a language.
     pub fn name(&self, lang: Lang) -> &'static str {
         match lang {
@@ -530,11 +558,11 @@ pub fn parse_intent(text: &str) -> Option<Intent> {
 }
 
 /// The places that a question is about. They come from the graph or from Wikidata.
-struct Where {
+pub(crate) struct Where {
     /// The name for the answer.
-    name: String,
+    pub(crate) name: String,
     /// The SPARQL pattern that gives the birth places in this place, as `?place`.
-    pattern: String,
+    pub(crate) pattern: String,
 }
 
 /// The results of a fixed query, and the text of the answer.
@@ -644,6 +672,42 @@ impl ChatEngine {
         })
     }
 
+    /// The names that a complete answer must have, if the code understands the question.
+    /// The grounding phase uses them to find missing people. Also returns the fixed query.
+    pub(crate) async fn expected_names(&self, question: &str) -> Result<Option<(Vec<String>, String)>> {
+        let lang = detect_lang(question);
+        let mut scratch = Trace::default();
+        let (outcome, column) = match find_in_question(self, question).intent() {
+            Some(Intent::BornIn {
+                place,
+                relation,
+                students_only,
+            }) => (
+                self.born_in(&place, relation, students_only, lang, &mut scratch)
+                    .await?,
+                1,
+            ),
+            Some(Intent::Relatives { person, relation }) => {
+                (self.relatives_of(&person, relation, lang, &mut scratch)?, 2)
+            }
+            Some(Intent::Students) => (self.students_answer(lang, &mut scratch)?, 1),
+            _ => return Ok(None),
+        };
+        let (Some(table), Some(sparql)) = (outcome.table, outcome.sparql) else {
+            return Ok(None);
+        };
+        let mut names: Vec<String> = table
+            .rows
+            .iter()
+            .filter_map(|r| r.get(column))
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(Some((names, sparql)))
+    }
+
     /// Run a fixed query and keep the time in the trace.
     fn fixed_query(&self, source: &'static str, sparql: &str, trace: &mut Trace) -> Result<Table> {
         let step = Instant::now();
@@ -657,7 +721,7 @@ impl ChatEngine {
     }
 
     /// Find a place: first in the graph, then in Wikidata.
-    async fn find_place(&self, name: &str, lang: Lang, trace: &mut Trace) -> Result<Option<Where>> {
+    pub(crate) async fn find_place(&self, name: &str, lang: Lang, trace: &mut Trace) -> Result<Option<Where>> {
         let local = self.graph.places_named(name);
         if !local.is_empty() {
             let iris: Vec<String> = local.iter().map(|p| format!("<{}>", p.iri)).collect();

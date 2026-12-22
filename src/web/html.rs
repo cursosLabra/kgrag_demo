@@ -2,9 +2,9 @@
 //! Every text from a user goes through `esc` first.
 
 use crate::chat::{Mode, Turn};
-use crate::checks::Verdict;
 use crate::debug::{self, ApiCall, ApiResult};
 use crate::graph::{Person, Relative, Stats, Table};
+use crate::grounding::{self, GroundCheck};
 use crate::i18n::{Lang, tr, tr_dynamic, trf};
 use crate::llm::LlmConfig;
 use crate::llm::seconds;
@@ -71,6 +71,8 @@ td input { width:7.5em; }
 .compare .a { max-width:100%; }
 select { max-width:100%; }
 .verdict { font-weight:700; white-space:nowrap; }
+.src { font-size:.8em; padding:0 .4em; border-radius:.6em; background:var(--soft); color:var(--muted); white-space:nowrap; }
+ul.why { margin:0; padding-left:1em; } td.nowrap { white-space:nowrap; } ul.why li { margin:.15em 0; }
 .v-ok { color:#1b7f3b; } .v-wrong { color:var(--warn); } .v-unknown { color:var(--muted); }
 @media (prefers-color-scheme: dark) { .v-ok { color:#7ad197; } }
 .suggest { list-style:none; padding:0; margin:6px 0; border:1px solid var(--line); border-radius:8px; max-width:560px; }
@@ -668,6 +670,7 @@ pub fn chat(lang: Lang, turns: &[Turn], llm_name: &str, error: Option<&str>) -> 
             esc(&turn.question),
             esc(&turn.answer)
         );
+        body += &grounding(lang, turn);
         body += &times(lang, turn);
         body += &trace(lang, turn);
     }
@@ -701,7 +704,8 @@ pub fn chat(lang: Lang, turns: &[Turn], llm_name: &str, error: Option<&str>) -> 
 <div class="card">
 <form id="ask" method="post" action="/chat">
 <textarea name="question" id="question" rows="2" placeholder="{write}" required></textarea>
-<p class="row"><label>{method} <select name="mode" id="mode">{modes}</select></label></p>
+<p class="row"><label>{method} <select name="mode" id="mode">{modes}</select></label>
+<label title="{ground_help}"><input type="checkbox" name="ground" id="ground" value="1"> {ground_l}</label></p>
 <p class="row"><button id="send">{send}</button><span id="wait" class="muted"></span></p></form>
 <div class="examples muted">{examples_l} {examples}</div>
 <form method="post" action="/chat/reset"><p><button class="plain">{new}</button></p></form>
@@ -723,6 +727,9 @@ try {{ showTimes.checked = localStorage.getItem('showTimes') === '1'; }} catch (
 var mode = document.getElementById('mode');
 try {{ var saved = localStorage.getItem('mode'); if (saved) {{ mode.value = saved; }} }} catch (e) {{}}
 mode.addEventListener('change', function () {{ try {{ localStorage.setItem('mode', mode.value); }} catch (e) {{}} }});
+var ground = document.getElementById('ground');
+try {{ ground.checked = localStorage.getItem('ground') === '1'; }} catch (e) {{}}
+ground.addEventListener('change', function () {{ try {{ localStorage.setItem('ground', ground.checked ? '1' : '0'); }} catch (e) {{}} }});
 showTimes.addEventListener('change', applyTimes);
 applyTimes();
 document.getElementById('question').addEventListener('keydown', function (e) {{
@@ -739,6 +746,10 @@ window.scrollTo(0, document.body.scrollHeight);
             show_times = t("Show where the time goes"),
             write = t("Write a question"),
             method = t("Method"),
+            ground_l = t("Ground the answer"),
+            ground_help = t(
+                "Check the facts of the answer in the class graph and in Wikidata, with explanations. Not for the graph-first method: it writes only facts of the graph."
+            ),
             send = t("Send"),
             examples_l = t("Examples:"),
             new = t("New conversation"),
@@ -840,14 +851,6 @@ fn trace(lang: Lang, turn: &Turn) -> String {
             esc(u)
         );
     }
-    if t.mode == Mode::Verified {
-        out += &p(tr(
-            lang,
-            "Strict method: the LLM got all the class facts as text. It listed the facts of its answer. The code checked each fact with Wikidata.",
-        ));
-        out += &checks(lang, turn);
-        return out + &llm;
-    }
     match &t.sparql {
         Some(q) => {
             out += &format!(
@@ -879,76 +882,98 @@ fn trace(lang: Lang, turn: &Turn) -> String {
     out + &llm
 }
 
-/// The table of the checks (verified mode).
-fn checks(lang: Lang, turn: &Turn) -> String {
-    let t = &turn.trace;
-    let mut out = String::new();
-    if t.checks.is_empty() {
-        out += &format!(
+/// The table of some checks: the verdict, the fact, the explanation and the query.
+fn check_table(lang: Lang, checks: &[GroundCheck]) -> String {
+    if checks.is_empty() {
+        return format!(
             r#"<p class="muted">{}</p>"#,
-            tr(lang, "The answer had no facts about birth places to check.")
-        );
-    } else {
-        let rows: String = t
-            .checks
-            .iter()
-            .map(|c| {
-                let class = match c.verdict {
-                    Verdict::Verified => "v-ok",
-                    Verdict::Wrong => "v-wrong",
-                    Verdict::Unknown => "v-unknown",
-                };
-                format!(
-                    r#"<tr><td class="verdict {class}">{}</td><td>{}</td><td class="muted">{}</td></tr>"#,
-                    c.verdict.label_in(lang),
-                    esc(&c.claim.text_in(lang)),
-                    esc(&c.evidence(lang))
-                )
-            })
-            .collect();
-        out += &format!(
-            r#"<div class="scroll"><table><tr><th>{}</th><th>{}</th><th>{}</th></tr>{rows}</table></div>"#,
-            tr(lang, "Check"),
-            tr(lang, "Claim"),
-            tr(lang, "Evidence"),
+            tr(lang, "The answer had no facts that the code can check.")
         );
     }
+    let rows: String = checks
+        .iter()
+        .map(|c| {
+            let steps: String = c
+                .steps
+                .iter()
+                .map(|s| {
+                    format!(
+                        r#"<li style="margin-left:{}em"><span class="src">{}</span> {}</li>"#,
+                        s.depth * 2,
+                        esc(s.source.label_in(lang)),
+                        esc(&s.text)
+                    )
+                })
+                .collect();
+            let query = c
+                .query
+                .as_ref()
+                .map(|(target, q)| {
+                    format!(
+                        r#"<a href="{}">{}</a>"#,
+                        esc(&sparql_link(*target, q)),
+                        tr(lang, "Open the query")
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                r#"<tr><td class="verdict {}">{}</td><td>{}</td><td><ul class="why">{steps}</ul></td><td class="nowrap">{query}</td></tr>"#,
+                c.verdict.class(),
+                c.verdict.label_in(lang),
+                esc(&c.fact),
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="scroll"><table><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr>{rows}</table></div>"#,
+        tr(lang, "Check"),
+        tr(lang, "Fact"),
+        tr(lang, "Explanation"),
+        tr(lang, "Query"),
+    )
+}
+
+/// The grounding phase of an answer: the checks of its facts, with explanations.
+fn grounding(lang: Lang, turn: &Turn) -> String {
+    let t = &turn.trace;
+    if !t.grounded {
+        return String::new();
+    }
+    let mut out = format!(
+        r#"<details class="grounding" open><summary>{}</summary><p class="muted">{}</p>"#,
+        esc(&trf(
+            lang,
+            "Grounding: {summary}",
+            &[("summary", &grounding::summary(&t.checks, lang))]
+        )),
+        tr(
+            lang,
+            "The LLM listed the facts of the answer. The code checked each fact in the class graph (with the family rules) and in Wikidata."
+        )
+    );
+    out += &check_table(lang, &t.checks);
     if let Some(first) = &t.first_answer {
         out += &format!(
-            r#"<p>{}</p><div class="a muted">{}</div>"#,
+            r#"<p>{}</p><div class="a muted">{}</div><p class="muted">{}</p>{}"#,
             tr(
                 lang,
-                "Some facts were wrong. The LLM wrote the answer again. This was the first answer:"
+                "Some facts were wrong or missing. The LLM wrote the answer again with the check report. This was the first answer:"
             ),
-            esc(first)
+            esc(first),
+            esc(&grounding::summary(&t.first_checks, lang)),
+            check_table(lang, &t.first_checks)
         );
     }
-    out
+    out + "</details>"
 }
 
 /// One answer for the compare page: the answer, the time and the steps.
 pub fn answer_block(lang: Lang, turn: &Turn) -> String {
-    let badge = if turn.trace.mode == Mode::Verified {
-        let wrong = turn.trace.checks.iter().filter(|c| c.verdict == Verdict::Wrong).count();
-        let ok = turn
-            .trace
-            .checks
-            .iter()
-            .filter(|c| c.verdict == Verdict::Verified)
-            .count();
-        let text = trf(
-            lang,
-            "Checks: {ok} verified, {wrong} wrong.",
-            &[("ok", &ok.to_string()), ("wrong", &wrong.to_string())],
-        );
-        format!(r#"<p class="muted">{text}</p>"#)
-    } else {
-        String::new()
-    };
     format!(
-        r#"<div class="a">{}</div><p class="muted">{}</p>{badge}{}{}"#,
+        r#"<div class="a">{}</div><p class="muted">{}</p>{}{}{}"#,
         esc(&turn.answer),
         trf(lang, "Time: {total}", &[("total", &seconds(turn.trace.total_ms))]),
+        grounding(lang, turn),
         times(lang, turn),
         trace(lang, turn)
     )
@@ -982,11 +1007,13 @@ pub fn compare(lang: Lang, llm_name: &str) -> String {
         format!(
             r#"<div class="card"><h2>{side}</h2>
 <textarea id="q{side}" rows="3" placeholder="{placeholder}"></textarea>
-<p><label>{method} <select id="m{side}">{modes}</select></label></p>
+<p><label>{method} <select id="m{side}">{modes}</select></label>
+<label><input type="checkbox" id="g{side}"> {ground}</label></p>
 <div id="out{side}" class="muted">{no_answer}</div></div>"#,
             modes = modes(mode),
             placeholder = t("Write the question in one way"),
             method = t("Method"),
+            ground = t("Ground the answer"),
             no_answer = t("No answer yet."),
         )
     };
@@ -1028,6 +1055,7 @@ function askOne(side) {{
   out.textContent = '{working}';
   var timer = setInterval(function () {{ out.textContent = '{working} ' + ((Date.now() - start) / 1000).toFixed(1) + ' s'; }}, 100);
   var body = new URLSearchParams({{ question: q, mode: document.getElementById('m' + side).value }});
+  if (document.getElementById('g' + side).checked) {{ body.append('ground', '1'); }}
   return fetch('/compare/ask?lang={code}', {{ method: 'POST', body: body }})
     .then(function (r) {{ return r.text().then(function (t) {{ return {{ ok: r.ok, text: t }}; }}); }})
     .then(function (r) {{

@@ -13,9 +13,10 @@
 //!
 //! The engine keeps a `Trace` of each step. The web page shows it.
 
-use crate::checks::{Check, Verdict, add_regions, check_all, report, split_claims};
+use crate::checks::add_regions;
 use crate::error::Result;
 use crate::graph::{FamilyGraph, Table};
+use crate::grounding::GroundCheck;
 use crate::llm::{Llm, Message, seconds};
 use crate::wikidata::{Place, PlaceService, is_qid};
 use futures::future::join_all;
@@ -147,33 +148,6 @@ Rules:
 - Do not show internal identifiers like person:p3 or wd:Q29.
 "#;
 
-/// The extra instructions for the verified mode. The LLM must list the facts that it uses.
-pub const CLAIMS_PROMPT: &str = r#"
-STRICT RULES (verified method):
-- A person was born in a region only if PLACES shows that the birth place is in that region.
-- Do not guess which region or country contains a place.
-- After the answer, write a line with only the word CLAIMS.
-- Then write each fact about birth places that the answer uses, one fact on each line, with this format:
-  BORN | <first name> | <place, region, country or continent>
-  IN | <place> | <larger place>
-- Use the names as they are in the facts. Write no other text after the claims.
-
-Example:
-Paco was born in Seville. Seville is in Andalusia.
-CLAIMS
-BORN | Paco | Andalusia
-IN | Seville | Andalusia
-"#;
-
-/// The message for the LLM when the code found wrong facts.
-pub fn correction_request(report: &str) -> String {
-    format!(
-        "The code checked your claims with the class graph and with Wikidata:\n{report}\n\n\
-Write the answer again. Remove all the WRONG facts. Do not add new facts.\n\
-Use the same language as the question. After the answer, write CLAIMS and the claims again."
-    )
-}
-
 /// How the chat finds the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -188,17 +162,14 @@ pub enum Mode {
     /// One LLM call: the LLM gets all the class facts as text. It is faster.
     /// It does not use SPARQL or Wikidata.
     Facts,
-    /// Like `Facts`, but the code checks each fact of the answer with Wikidata.
-    /// If a fact is wrong, the LLM writes the answer again.
-    Verified,
     /// RAG: a vector search finds texts made from the graph. The LLM answers with them.
     /// See the module `rag`.
     Rag,
 }
 
 impl Mode {
-    pub fn all() -> [Mode; 5] {
-        [Mode::Graph, Mode::Sparql, Mode::Rag, Mode::Facts, Mode::Verified]
+    pub fn all() -> [Mode; 4] {
+        [Mode::Graph, Mode::Sparql, Mode::Rag, Mode::Facts]
     }
 
     /// A short key for web forms.
@@ -207,7 +178,6 @@ impl Mode {
             Mode::Graph => "graph",
             Mode::Sparql => "sparql",
             Mode::Facts => "facts",
-            Mode::Verified => "verified",
             Mode::Rag => "rag",
         }
     }
@@ -218,7 +188,6 @@ impl Mode {
             Mode::Graph => "Graph first: the code finds the answer in the graph and Wikidata (0 or 1 LLM calls)",
             Mode::Sparql => "Knowledge graph: the LLM writes SPARQL + Wikidata (2 LLM calls)",
             Mode::Facts => "Fast: all facts as text (1 LLM call)",
-            Mode::Verified => "Strict: facts as text, then check the facts with Wikidata (1 or 2 LLM calls)",
             Mode::Rag => "RAG: a vector search finds texts made from the graph (1 LLM call)",
         }
     }
@@ -227,18 +196,6 @@ impl Mode {
     pub fn from_key(key: &str) -> Mode {
         Mode::all().into_iter().find(|m| m.key() == key).unwrap_or_default()
     }
-}
-
-/// A short count of the checks, for example "3 claims: 2 verified, 1 wrong".
-pub fn check_summary(checks: &[Check]) -> String {
-    let count = |v: Verdict| checks.iter().filter(|c| c.verdict == v).count();
-    format!(
-        "{} claims: {} verified, {} wrong, {} cannot check",
-        checks.len(),
-        count(Verdict::Verified),
-        count(Verdict::Wrong),
-        count(Verdict::Unknown)
-    )
 }
 
 /// The time of one step.
@@ -273,8 +230,12 @@ pub struct Trace {
     pub total_ms: u64,
     /// How the chat found the answer.
     pub mode: Mode,
-    /// The checks of the facts in the answer (verified mode only).
-    pub checks: Vec<Check>,
+    /// `true` if the grounding phase checked the answer.
+    pub grounded: bool,
+    /// The checks of the facts in the answer (grounding phase). See the module `grounding`.
+    pub checks: Vec<GroundCheck>,
+    /// The checks of the first answer, if the LLM corrected it.
+    pub first_checks: Vec<GroundCheck>,
     /// `true` if the LLM wrote the answer again because some facts were wrong.
     pub corrected: bool,
     /// The first answer, before the correction.
@@ -393,18 +354,26 @@ impl ChatEngine {
         self.ask_with(history, question, Mode::default()).await
     }
 
+    /// Answer a question with the given mode. With `ground`, the grounding phase checks
+    /// the facts of the answer. The graph-first method needs no grounding: the code writes its facts.
+    pub async fn ask_grounded(&self, history: &[Turn], question: &str, mode: Mode, ground: bool) -> Result<Turn> {
+        let mut turn = self.ask_with(history, question, mode).await?;
+        if ground && turn.trace.mode != Mode::Graph {
+            self.ground(&mut turn).await?;
+        }
+        Ok(turn)
+    }
+
     /// Answer a question with the given mode.
     pub async fn ask_with(&self, history: &[Turn], question: &str, mode: Mode) -> Result<Turn> {
         let started = Instant::now();
         let regions = self.regions_step().await;
         let mut turn = match mode {
-            Mode::Facts | Mode::Verified => {
+            Mode::Facts => {
                 let facts = self.graph.facts_text()?;
                 if facts.len() > MAX_FACTS_MODE_CHARS {
                     // There are too many facts for one prompt. We use the SPARQL mode.
                     self.ask_with_sparql(history, question).await?
-                } else if mode == Mode::Verified {
-                    self.ask_verified(history, question, facts).await?
                 } else {
                     self.ask_with_facts(history, question, facts).await?
                 }
@@ -445,72 +414,6 @@ impl ChatEngine {
             step: "Wikidata gives the regions of the birth places".into(),
             ms: started.elapsed().as_millis() as u64,
             detail,
-        })
-    }
-
-    /// The verified mode. The LLM answers with all the facts and lists its claims.
-    /// The code checks the claims with the graph and with Wikidata.
-    /// If a claim is wrong, the LLM writes the answer again.
-    async fn ask_verified(&self, history: &[Turn], question: &str, facts: String) -> Result<Turn> {
-        let started = Instant::now();
-        let recent = &history[history.len().saturating_sub(MAX_HISTORY)..];
-        let mut trace = Trace {
-            llm: self.llm.name(),
-            mode: Mode::Verified,
-            used_backup: true,
-            ..Trace::default()
-        };
-        trace.time(
-            "Graph gives all facts as text",
-            started,
-            format!("{} characters", facts.len()),
-        );
-        let mut messages = vec![Message::system(format!(
-            "{}{CLAIMS_PROMPT}",
-            facts_system_prompt(&facts)
-        ))];
-        for turn in recent {
-            messages.push(Message::user(turn.question.clone()));
-            messages.push(Message::assistant(turn.answer.clone()));
-        }
-        messages.push(Message::user(question));
-
-        let step = Instant::now();
-        let reply = self.llm.chat(&messages).await?;
-        trace.time("LLM writes the answer and its claims", step, reply.usage.summary());
-        let (mut answer, claims) = split_claims(&reply.text);
-
-        let step = Instant::now();
-        trace.checks = check_all(&self.graph, self.places.as_ref(), &claims).await;
-        trace.time(
-            "Code checks the claims with Wikidata",
-            step,
-            check_summary(&trace.checks),
-        );
-
-        if trace.checks.iter().any(|c| c.verdict == Verdict::Wrong) {
-            messages.push(Message::assistant(reply.text.clone()));
-            messages.push(Message::user(correction_request(&report(&trace.checks))));
-            let step = Instant::now();
-            let fixed = self.llm.chat(&messages).await?;
-            trace.time("LLM corrects the answer", step, fixed.usage.summary());
-            let (new_answer, new_claims) = split_claims(&fixed.text);
-            trace.first_answer = Some(answer);
-            trace.corrected = true;
-            answer = new_answer;
-            // We check the new claims too. The page shows the result.
-            let step = Instant::now();
-            trace.checks = check_all(&self.graph, self.places.as_ref(), &new_claims).await;
-            trace.time("Code checks the new claims", step, check_summary(&trace.checks));
-        }
-        if trace.checks.iter().any(|c| c.verdict == Verdict::Wrong) {
-            answer += "\n\n⚠ Some facts in this answer are still wrong. See the checks.";
-        }
-        trace.total_ms = started.elapsed().as_millis() as u64;
-        Ok(Turn {
-            question: question.to_string(),
-            answer,
-            trace,
         })
     }
 
@@ -1083,7 +986,7 @@ mod tests {
     }
 
     /// Ana: born in Madrid. Paco: born in Seville. Luis: born in Lima.
-    fn verified_engine(llm: Arc<FakeLlm>) -> ChatEngine {
+    fn birth_engine(llm: Arc<FakeLlm>) -> ChatEngine {
         let g = FamilyGraph::in_memory().unwrap();
         let ana = g.add_student("Ana").unwrap();
         g.set_birth_place(&ana, &madrid()).unwrap();
@@ -1101,83 +1004,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_verified_mode_removes_a_wrong_fact() {
-        let llm = FakeLlm::new(&[
-            "Paco and Luis were born in Andalusia.\nCLAIMS\nBORN | Paco | Andalusia\nBORN | Luis | Andalusia",
-            "Paco was born in Andalusia.\nCLAIMS\nBORN | Paco | Andalusia",
-        ]);
-        let turn = verified_engine(llm.clone())
-            .ask_with(&[], "People born in Andalucía", Mode::Verified)
-            .await
-            .unwrap();
-        assert_eq!(turn.answer, "Paco was born in Andalusia.");
-        assert!(turn.trace.corrected);
-        assert_eq!(
-            turn.trace.first_answer.as_deref(),
-            Some("Paco and Luis were born in Andalusia.")
-        );
-        assert_eq!(turn.trace.checks.len(), 1);
-        assert_eq!(turn.trace.checks[0].verdict, Verdict::Verified);
-        let calls = llm.calls();
-        // The first prompt has the regions and the strict rules.
-        assert!(
-            calls[0][0]
-                .content
-                .contains("Seville (Sevilla) [wd:Q8717] is in: Andalusia (Andalucía)")
-        );
-        assert!(calls[0][0].content.contains("STRICT RULES"));
-        // The second prompt tells the LLM which claim is wrong.
-        let fix = &calls[1].last().unwrap().content;
-        assert!(
-            fix.contains("WRONG: Luis was born in Andalusia. Luis was born in Lima."),
-            "{fix}"
-        );
-        let steps: Vec<&str> = turn.trace.timings.iter().map(|t| t.step.as_str()).collect();
-        assert_eq!(
-            steps,
-            [
-                "Wikidata gives the regions of the birth places",
-                "Graph gives all facts as text",
-                "LLM writes the answer and its claims",
-                "Code checks the claims with Wikidata",
-                "LLM corrects the answer",
-                "Code checks the new claims",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_correct_answer_needs_one_llm_call() {
-        let llm = FakeLlm::new(&["Paco was born in Seville.\nCLAIMS\nBORN | Paco | Seville"]);
-        let turn = verified_engine(llm.clone())
-            .ask_with(&[], "Who was born in Seville?", Mode::Verified)
-            .await
-            .unwrap();
-        assert_eq!(turn.answer, "Paco was born in Seville.");
-        assert!(!turn.trace.corrected);
-        assert_eq!(llm.calls().len(), 1);
-        assert_eq!(
-            check_summary(&turn.trace.checks),
-            "1 claims: 1 verified, 0 wrong, 0 cannot check"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_fact_that_stays_wrong_gets_a_warning() {
-        let wrong = "Luis was born in Spain.\nCLAIMS\nBORN | Luis | Spain";
-        let llm = FakeLlm::new(&[wrong, wrong]);
-        let turn = verified_engine(llm)
-            .ask_with(&[], "Who?", Mode::Verified)
-            .await
-            .unwrap();
-        assert!(turn.answer.contains("still wrong"), "{}", turn.answer);
-    }
-
-    #[tokio::test]
     async fn the_sparql_mode_can_use_the_regions() {
         let query = "```sparql\nSELECT DISTINCT ?name WHERE { ?p kg:bornIn ?place ; kg:name ?name . ?place (kg:country|kg:locatedIn)* ?where . ?where rdfs:label ?w . FILTER(LCASE(STR(?w)) IN (\"andalusia\", \"andalucía\")) }\n```";
         let llm = FakeLlm::new(&[query, "Paco."]);
-        let turn = verified_engine(llm)
+        let turn = birth_engine(llm)
             .ask_with(&[], "Born in Andalucía?", Mode::Sparql)
             .await
             .unwrap();
