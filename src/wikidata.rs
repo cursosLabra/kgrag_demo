@@ -148,6 +148,14 @@ pub trait PlaceService: Send + Sync {
     async fn place(&self, qid: &str) -> Result<Place>;
     /// Get the larger places that contain these places: province, region, country, continent.
     async fn hierarchy(&self, qids: &[String]) -> Result<Hierarchy>;
+    /// Find occupations and professions with this name, for example "engineer" (`Q81096`).
+    async fn search_occupation(&self, _text: &str, _lang: Lang) -> Result<Vec<Candidate>> {
+        Err(Error::new("Wikidata is off."))
+    }
+    /// Find any item with this name, for example a university.
+    async fn search_item(&self, text: &str, lang: Lang) -> Result<Vec<Candidate>> {
+        self.search_in(text, lang).await
+    }
     /// Find Wikidata properties (like `P1082`, population) that match some words.
     async fn search_property(&self, _text: &str, _lang: Lang) -> Result<Vec<Candidate>> {
         Err(Error::new("Wikidata is off."))
@@ -577,6 +585,38 @@ impl PlaceService for WikidataClient {
         Ok(parse_search(&json))
     }
 
+    async fn search_occupation(&self, text: &str, lang: Lang) -> Result<Vec<Candidate>> {
+        let text = text.trim().to_lowercase();
+        let params = [
+            ("action", "wbsearchentities"),
+            ("search", text.as_str()),
+            ("language", lang.code()),
+            ("uselang", lang.code()),
+            ("type", "item"),
+            ("limit", "20"),
+            ("format", "json"),
+        ];
+        let json = self.get_json(&self.api, &params, None).await?;
+        let found = parse_search(&json);
+        if found.is_empty() {
+            return Ok(found);
+        }
+        // Keep only the occupations. If Wikidata cannot answer the query, keep all items.
+        let qids: Vec<String> = found.iter().map(|c| c.qid.clone()).collect();
+        match self.sparql(&occupation_query(&qids)).await {
+            Ok(table) => {
+                let keep: Vec<String> = table
+                    .rows
+                    .iter()
+                    .filter_map(|r| r.first())
+                    .map(|q| q.replace("wd:", ""))
+                    .collect();
+                Ok(found.into_iter().filter(|c| keep.contains(&c.qid)).take(8).collect())
+            }
+            Err(_) => Ok(found.into_iter().take(8).collect()),
+        }
+    }
+
     async fn search_property(&self, text: &str, lang: Lang) -> Result<Vec<Candidate>> {
         let text = text.trim().to_lowercase();
         let params = [
@@ -629,6 +669,19 @@ impl PlaceService for WikidataClient {
     }
 }
 
+/// Wikidata item for "occupation". A profession is a subclass of occupation.
+pub const OCCUPATION_QID: &str = "Q12737077";
+
+/// A query that keeps the items that are occupations: an instance of an occupation class,
+/// or a subclass of occupation (for example "software engineer").
+pub fn occupation_query(qids: &[String]) -> String {
+    let values: Vec<String> = qids.iter().filter(|q| is_qid(q)).map(|q| format!("wd:{q}")).collect();
+    format!(
+        "SELECT DISTINCT ?item WHERE {{ VALUES ?item {{ {} }} ?item (wdt:P31|wdt:P279)/wdt:P279* wd:{OCCUPATION_QID} . }}",
+        values.join(" ")
+    )
+}
+
 /// A place service that does not use the network.
 /// Use it when there is no Internet connection.
 pub struct NoPlaces;
@@ -643,6 +696,18 @@ impl PlaceService for NoPlaces {
     }
     async fn hierarchy(&self, _qids: &[String]) -> Result<Hierarchy> {
         Err(Error::new("Wikidata is off."))
+    }
+}
+
+#[cfg(test)]
+mod occupation_tests {
+    use super::*;
+
+    #[test]
+    fn the_occupation_query_lists_the_items() {
+        let q = occupation_query(&["Q81096".into(), "bad".into()]);
+        assert!(q.contains("VALUES ?item { wd:Q81096 }"), "{q}");
+        assert!(q.contains("wd:Q12737077"));
     }
 }
 

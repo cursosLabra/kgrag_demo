@@ -21,6 +21,7 @@ pub mod i18n;
 pub mod llm;
 pub mod rag;
 pub mod relation;
+pub mod roster;
 pub mod rules;
 pub mod sparql_log;
 pub mod viz;

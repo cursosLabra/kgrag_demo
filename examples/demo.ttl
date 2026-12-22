@@ -5,6 +5,7 @@
 @prefix person: <http://example.org/kg/person/> .
 @prefix wd: <http://www.wikidata.org/entity/> .
 @prefix place: <http://example.org/kg/place/> .
+@prefix course: <http://example.org/kg/course/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
 # ----- Places (from Wikidata) -----
@@ -26,20 +27,32 @@ wd:Q220 a kg:Place ; rdfs:label "Rome"@en, "Roma"@es ; kg:description "capital c
 # A place with no Wikidata link. A student gave it only as text.
 place:villarriba a kg:Place ; rdfs:label "Villarriba"@en .
 
+# ----- A course and its teacher -----
+# A person enrolled in a course is a student. A rule infers kg:Student.
+
+course:c1 a kg:Course ; kg:name "Knowledge Graphs" ; kg:year "2026-2027" ;
+    kg:location wd:Q2807 ; kg:teacher person:p17 .
+person:p17 a kg:Person ; kg:name "Irene" ; kg:gender "female" ; kg:occupation wd:Q37226 .
+
+# ----- Occupations (from Wikidata). They are not necessary. -----
+
+wd:Q81096 a kg:Occupation ; rdfs:label "engineer"@en, "ingeniero"@es .
+wd:Q37226 a kg:Occupation ; rdfs:label "teacher"@en, "docente"@es .
+
 # ----- Students -----
 
-person:p1 a kg:Person, kg:Student ; kg:name "Ana" ; kg:bornIn wd:Q2807 ;
+person:p1 a kg:Person ; kg:enrolledIn course:c1 ; kg:name "Ana" ; kg:bornIn wd:Q2807 ;
     kg:hasParent person:p5, person:p6 ; kg:hasSibling person:p7 .
-person:p2 a kg:Person, kg:Student ; kg:name "Luis" ; kg:bornIn wd:Q2868 ;
+person:p2 a kg:Person ; kg:enrolledIn course:c1 ; kg:name "Luis" ; kg:bornIn wd:Q2868 ;
     kg:hasParent person:p10 .
-person:p3 a kg:Person, kg:Student ; kg:name "Sara" ; kg:bornIn wd:Q8717 ;
+person:p3 a kg:Person ; kg:enrolledIn course:c1 ; kg:name "Sara" ; kg:bornIn wd:Q8717 ;
     kg:hasParent person:p13 .
 # Omar did not want to give family data. This is fine.
-person:p4 a kg:Person, kg:Student ; kg:name "Omar" ; kg:bornIn wd:Q1492 .
+person:p4 a kg:Person ; kg:enrolledIn course:c1 ; kg:name "Omar" ; kg:bornIn wd:Q1492 .
 
 # ----- The family of Ana -----
 
-person:p5 a kg:Person ; kg:name "Juan" ; kg:gender "male" ; kg:bornIn wd:Q8717 ;
+person:p5 a kg:Person ; kg:name "Juan" ; kg:gender "male" ; kg:bornIn wd:Q8717 ; kg:occupation wd:Q81096 ;
     kg:hasParent person:p8, person:p9 ; kg:hasSibling person:p16 .
 person:p6 a kg:Person ; kg:name "Rosa" ; kg:gender "female" ; kg:bornIn wd:Q220 .
 person:p7 a kg:Person ; kg:name "Leo" ; kg:gender "male" ; kg:hasSibling person:p1 .

@@ -1,6 +1,7 @@
 //! The web server: routes and handlers.
 
 pub mod html;
+mod people;
 
 use crate::chat::{ChatEngine, Mode, Turn};
 use crate::debug::{self, Action};
@@ -85,6 +86,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/students", get(students).post(add_students))
+        .merge(people::routes())
         .route("/students/{id}", get(person_page))
         .route("/students/{id}/relatives", post(add_relative))
         .route("/people/{id}", get(person_page))
@@ -276,7 +278,7 @@ fn back_to(app: &App, back: &str) -> Redirect {
     match app.graph.person(back).filter(|_| is_person_id(back)) {
         Some(p) if p.is_student => Redirect::to(&format!("/students/{back}")),
         Some(_) => Redirect::to(&format!("/people/{back}")),
-        None => Redirect::to("/students"),
+        None => Redirect::to("/people"),
     }
 }
 
@@ -285,8 +287,9 @@ async fn home(State(app): State<AppState>, lang: Lang) -> WebResult<Html<String>
     Ok(Html(html::home(lang, &stats, &app.engine.llm.name(), app.wikidata_on)))
 }
 
-async fn students(State(app): State<AppState>, lang: Lang) -> WebResult<Html<String>> {
-    Ok(Html(html::students(lang, &app.graph.students()?)))
+/// The old list of students. All persons are now on the page `/people`.
+async fn students() -> Redirect {
+    Redirect::to("/people")
 }
 
 #[derive(Deserialize)]
@@ -296,7 +299,7 @@ struct NamesForm {
 
 async fn add_students(State(app): State<AppState>, Form(form): Form<NamesForm>) -> WebResult<Redirect> {
     app.graph.add_students(&form.names)?;
-    Ok(Redirect::to("/students"))
+    Ok(Redirect::to("/people"))
 }
 
 /// The page of a student or of a relative.
@@ -305,7 +308,14 @@ async fn person_page(State(app): State<AppState>, lang: Lang, Path(id): Path<Str
     let person = app.graph.person(&id).ok_or_else(|| not_found(&id))?;
     let relatives = app.graph.relatives(&id)?;
     let people = app.graph.people_with_roles()?;
-    Ok(Html(html::person(lang, &person, &relatives, &people)))
+    let cards = people::person_cards(
+        lang,
+        &person,
+        &app.graph.person_courses(&id)?,
+        &app.graph.taught_courses(&id)?,
+        &app.graph.courses(),
+    );
+    Ok(Html(html::person(lang, &person, &relatives, &people, &cards)))
 }
 
 #[derive(Deserialize)]
@@ -360,13 +370,26 @@ struct BackForm {
     back: String,
 }
 
+#[derive(Deserialize)]
+struct DeleteForm {
+    #[serde(default)]
+    back: String,
+    /// `on`: also remove the family, but not other students or teachers.
+    #[serde(default)]
+    family: String,
+}
+
 async fn delete_person(
     State(app): State<AppState>,
     Path(id): Path<String>,
-    Form(form): Form<BackForm>,
+    Form(form): Form<DeleteForm>,
 ) -> WebResult<Redirect> {
     app.graph.person(&id).ok_or_else(|| not_found(&id))?;
-    app.graph.remove_person(&id)?;
+    if form.family == "on" {
+        app.graph.remove_person_and_family(&id)?;
+    } else {
+        app.graph.remove_person(&id)?;
+    }
     // After we remove a student, the student page does not exist.
     let back = if form.back == id { "" } else { &form.back };
     Ok(back_to(&app, back))

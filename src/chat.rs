@@ -34,14 +34,14 @@ pub const MAX_BACKUP_CHARS: usize = 12_000;
 pub const MAX_FACTS_MODE_CHARS: usize = 24_000;
 
 /// The instructions for step 1: write a SPARQL query.
-pub const SPARQL_PROMPT: &str = r#"You write SPARQL queries for a Knowledge Graph about a class of students and their families.
+pub const SPARQL_PROMPT: &str = r#"You write SPARQL queries for a Knowledge Graph about people, their families and the courses of the students.
 The questions can be in English or in Spanish.
 
 The prefixes kg:, rdfs:, wd:, person: are already declared. Do not write PREFIX lines.
 
 The data model:
 - ?p a kg:Person .            Every person.
-- ?p a kg:Student .           Only the students.
+- ?p a kg:Student .           Only the students (persons enrolled in a course).
 - ?p kg:name ?firstName .     The first name (a text). It can be missing.
 - ?p kg:gender ?g .           The text "male" or "female".
 - ?p kg:hasParent ?parent .   A father or a mother.
@@ -50,6 +50,9 @@ The data model:
 - ?place rdfs:label ?name .   The name of a place, in English (@en) and in Spanish (@es).
 - ?place kg:country ?country . The country of a place. The country also has rdfs:label.
 - ?place kg:locatedIn ?region . A larger place that contains the place: a province, a region, a country or a continent.
+- ?p kg:occupation ?o .       An occupation, like wd:Q81096 (engineer). ?o rdfs:label ?name (@en, @es). It can be missing.
+- ?p kg:enrolledIn ?course .  A course of a student. ?course a kg:Course ; kg:name ?courseName .
+- ?course kg:teacher ?t .     The teacher of a course: a person. Also kg:year, kg:institution (with rdfs:label), kg:location (a place).
 
 Family rules add these links. Use them. They are simpler than paths.
 - ?p kg:hasFather ?f .  ?p kg:hasMother ?m .
@@ -61,6 +64,7 @@ Family rules add these links. Use them. They are simpler than paths.
 - ?p kg:hasUncleOrAuntFatherSide ?u .  ?p kg:hasUncleOrAuntMotherSide ?u .
 - ?p kg:hasCousin ?c .
 - ?p kg:hasAncestor ?a .  ?p kg:hasDescendant ?d .   All generations.
+- ?p kg:hasTeacher ?t .  ?p kg:hasClassmate ?c .     From the courses.
 
 Useful patterns:
 - Born in a city, a region, a country or a continent: ?p kg:bornIn ?place . ?place (kg:country|kg:locatedIn)* ?where . (see Example 1)

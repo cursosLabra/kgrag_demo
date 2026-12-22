@@ -8,7 +8,10 @@
 //! | Term            | Meaning                                  |
 //! |-----------------|------------------------------------------|
 //! | `kg:Person`     | A class for all persons.                 |
-//! | `kg:Student`    | A class for the students.                |
+//! | `kg:Student`    | A person enrolled in a course. A rule infers it from `kg:enrolledIn`. |
+//! | `kg:Course`     | A course, with a name, an institution, a location and a teacher. |
+//! | `kg:enrolledIn` | Links a person to a course.              |
+//! | `kg:occupation` | Links a person to an occupation, for example `wd:Q81096` (engineer). |
 //! | `kg:name`       | The first name of a person.              |
 //! | `kg:gender`     | `"male"` or `"female"`.                  |
 //! | `kg:hasParent`  | Links a person to a parent.              |
@@ -38,11 +41,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const KG: &str = "http://example.org/kg#";
 /// The start of the IRIs of persons.
 pub const PERSON: &str = "http://example.org/kg/person/";
+/// The start of the IRIs of courses.
+pub const COURSE: &str = "http://example.org/kg/course/";
+/// The start of the IRIs of occupations that are not in Wikidata.
+pub const OCCUPATION: &str = "http://example.org/kg/occupation/";
+/// The start of the IRIs of institutions that are not in Wikidata.
+pub const INSTITUTION: &str = "http://example.org/kg/institution/";
+
+mod courses;
+use courses::course_node;
+pub use courses::{Course, CourseDetails, DEFAULT_COURSE, local_institution, local_occupation};
 
 /// The prefixes that all SPARQL queries can use without a declaration.
-pub const PREFIXES: [(&str, &str); 6] = [
+pub const PREFIXES: [(&str, &str); 9] = [
     ("kg", KG),
     ("person", PERSON),
+    ("course", COURSE),
+    ("occupation", OCCUPATION),
+    ("institution", INSTITUTION),
     ("place", crate::wikidata::LOCAL_PLACE),
     ("wd", crate::wikidata::WD_ENTITY),
     ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
@@ -66,6 +82,8 @@ pub struct Person {
     pub gender: Option<Gender>,
     pub is_student: bool,
     pub birth_place: Option<Place>,
+    /// The occupations, for example "engineer" (wd:Q81096). They are not necessary.
+    pub occupations: Vec<Place>,
 }
 
 impl Person {
@@ -199,6 +217,7 @@ impl FamilyGraph {
             .max()
             .unwrap_or(0);
         self.next_id.fetch_max(max + 1, Ordering::SeqCst);
+        self.migrate_students()?;
         self.changed()
     }
 
@@ -408,14 +427,23 @@ impl FamilyGraph {
         Ok(node)
     }
 
-    /// Add a new student. We keep only the first name.
+    /// Add a new person. We keep only the first name. The name and the gender are not necessary.
+    pub fn add_person(&self, name: Option<&str>, gender: Option<Gender>) -> Result<String> {
+        let node = self.new_person(name, gender)?;
+        self.changed()?;
+        Ok(person_id(node.as_str()).unwrap_or_default().to_string())
+    }
+
+    /// Add a new person and enroll the person in the default course.
+    /// If there is no course, we make the course "My class".
     pub fn add_student(&self, name: &str) -> Result<String> {
         let name = name.trim();
         if name.is_empty() {
             return Err(Error::new("The name must not be empty."));
         }
+        let course = self.default_course()?;
         let node = self.new_person(Some(name), None)?;
-        self.add(&node, &rdf::TYPE.into_owned(), kg("Student"))?;
+        self.add(&node, &kg("enrolledIn"), course_node(&course)?)?;
         self.changed()?;
         Ok(person_id(node.as_str()).unwrap_or_default().to_string())
     }
@@ -432,12 +460,45 @@ impl FamilyGraph {
     /// All students, sorted by name.
     pub fn students(&self) -> Result<Vec<Person>> {
         let mut list: Vec<Person> = self
-            .subjects(&rdf::TYPE.into_owned(), &kg("Student").into())
+            .enrolled_persons()
             .iter()
             .filter_map(|node| self.read_person(node))
             .collect();
         list.sort_by_key(|p| (p.display_name().to_lowercase(), p.id.clone()));
         Ok(list)
+    }
+
+    /// All persons, sorted by name.
+    pub fn people(&self) -> Vec<Person> {
+        let mut list: Vec<Person> = self
+            .subjects(&rdf::TYPE.into_owned(), &kg("Person").into())
+            .iter()
+            .filter_map(|node| self.read_person(node))
+            .collect();
+        list.sort_by_key(|p| (p.display_name().to_lowercase(), p.id.clone()));
+        list
+    }
+
+    /// The persons that are enrolled in at least one course, with no repetition.
+    fn enrolled_persons(&self) -> Vec<NamedNode> {
+        let mut found: Vec<NamedNode> = Vec::new();
+        for quad in self
+            .store
+            .quads_for_pattern(
+                None,
+                Some((&kg("enrolledIn")).into()),
+                None,
+                Some(GraphNameRef::DefaultGraph),
+            )
+            .filter_map(|q| q.ok())
+        {
+            if let NamedOrBlankNode::NamedNode(n) = quad.subject
+                && !found.contains(&n)
+            {
+                found.push(n);
+            }
+        }
+        found
     }
 
     /// Find a person by the short identifier.
@@ -460,10 +521,18 @@ impl FamilyGraph {
             id: person_id(node.as_str())?.to_string(),
             name: self.text(node, &kg("name"), None),
             gender: self.text(node, &kg("gender"), None).and_then(|g| Gender::parse(&g)),
-            is_student: self
-                .objects(node, &rdf::TYPE.into_owned())
-                .contains(&kg("Student").into()),
+            // A rule infers kg:Student from kg:enrolledIn. Here we read the stored link.
+            is_student: !self.objects(node, &kg("enrolledIn")).is_empty(),
             birth_place,
+            occupations: {
+                let mut list: Vec<Place> = self
+                    .linked_persons(node, &kg("occupation"))
+                    .iter()
+                    .map(|o| self.read_place(o, false))
+                    .collect();
+                list.sort_by(|a, b| a.label.cmp(&b.label));
+                list
+            },
         })
     }
 
@@ -636,17 +705,6 @@ impl FamilyGraph {
         Ok(node)
     }
 
-    fn student_node(&self, id: &str) -> Result<NamedNode> {
-        let node = person_node(id)?;
-        if !self
-            .objects(&node, &rdf::TYPE.into_owned())
-            .contains(&kg("Student").into())
-        {
-            return Err(Error::new(format!("There is no student with the identifier '{id}'.")));
-        }
-        Ok(node)
-    }
-
     /// All the known relatives of a person (a student or a relative), parents first.
     /// A relative with no gender gets a general name, for example "Child".
     pub fn relatives(&self, id: &str) -> Result<Vec<Relative>> {
@@ -691,6 +749,26 @@ impl FamilyGraph {
         self.changed()
     }
 
+    /// Set or remove the gender of a person.
+    /// The graph refuses a change that gives a person two fathers or two mothers.
+    pub fn set_gender(&self, id: &str, gender: Option<Gender>) -> Result<()> {
+        let node = self.person_node_checked(id)?;
+        self.with_undo(|| {
+            self.remove_all(&node, &kg("gender"))?;
+            if let Some(gender) = gender {
+                self.add(&node, &kg("gender"), Literal::new_simple_literal(gender.as_str()))?;
+            }
+            let two =
+                self.query("ASK { ?c kg:hasParent ?a, ?b . ?a kg:gender ?g . ?b kg:gender ?g . FILTER(?a != ?b) }")?;
+            if two.rows.first().and_then(|r| r.first()).map(String::as_str) == Some("true") {
+                return Err(Error::new(
+                    "After this change, a person has two fathers or two mothers. We did not change the graph.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     /// Set the birth place of a person. We also store the data about the place.
     pub fn set_birth_place(&self, id: &str, place: &Place) -> Result<()> {
         let person = person_node(id)?;
@@ -733,24 +811,39 @@ impl FamilyGraph {
         Ok(node)
     }
 
-    /// Remove a person and all the links to this person.
-    /// After that, we also remove the relatives that have no more links.
-    /// If the person is a student, we remove all the family of the student.
+    /// Remove a person and all the links to this person. The relatives stay.
+    /// After that, we remove the parents with no name and no data, that we made for a link
+    /// (for example, the father with no name of a grandfather).
     pub fn remove_person(&self, id: &str) -> Result<()> {
-        let node = person_node(id)?;
-        let mut to_remove = vec![node.clone()];
-        if self.student_node(id).is_ok() {
-            to_remove.extend(
-                self.relatives(id)?
-                    .into_iter()
-                    .filter_map(|r| person_node(&r.person.id).ok()),
-            );
+        let node = self.person_node_checked(id)?;
+        self.remove_node(&node)?;
+        self.remove_empty_persons()?;
+        self.changed()
+    }
+
+    /// Remove a person and the family of the person. This is for a student who
+    /// does not want to share the family data any more.
+    /// We keep the relatives that are enrolled in a course or teach a course:
+    /// they have their own data.
+    pub fn remove_person_and_family(&self, id: &str) -> Result<()> {
+        let node = self.person_node_checked(id)?;
+        let mut to_remove = vec![node];
+        for relative in self.relatives(id)? {
+            let n = person_node(&relative.person.id)?;
+            if !relative.person.is_student && !self.is_teacher(&n) {
+                to_remove.push(n);
+            }
         }
         for node in to_remove {
             self.remove_node(&node)?;
         }
-        self.remove_lonely_relatives()?;
+        self.remove_empty_persons()?;
         self.changed()
+    }
+
+    /// `true` if the person teaches a course.
+    fn is_teacher(&self, node: &NamedNode) -> bool {
+        !self.subjects(&kg("teacher"), &node.clone().into()).is_empty()
     }
 
     fn remove_node(&self, node: &NamedNode) -> Result<()> {
@@ -770,24 +863,34 @@ impl FamilyGraph {
         Ok(())
     }
 
-    /// A relative with no family links is not useful. We remove it.
-    fn remove_lonely_relatives(&self) -> Result<()> {
+    /// A person with no name, no data and no links is not useful. We remove it.
+    /// Such persons come from links, for example the father with no name of a grandfather.
+    fn remove_empty_persons(&self) -> Result<()> {
         loop {
-            let family = [kg("hasParent"), kg("hasSibling")];
-            let lonely: Vec<NamedNode> = self
+            let empty: Vec<NamedNode> = self
                 .subjects(&rdf::TYPE.into_owned(), &kg("Person").into())
                 .into_iter()
-                .filter(|p| !self.objects(p, &rdf::TYPE.into_owned()).contains(&kg("Student").into()))
                 .filter(|p| {
-                    family.iter().all(|link| {
-                        self.objects(p, link).is_empty() && self.subjects(link, &p.clone().into()).is_empty()
-                    })
+                    let own = self
+                        .store
+                        .quads_for_pattern(Some(p.into()), None, None, Some(GraphNameRef::DefaultGraph))
+                        .filter_map(|q| q.ok())
+                        .all(|q| {
+                            q.predicate.as_str() == rdf::TYPE.as_str() || q.predicate.as_str() == kg("gender").as_str()
+                        });
+                    let as_object: Term = p.clone().into();
+                    let linked = self
+                        .store
+                        .quads_for_pattern(None, None, Some((&as_object).into()), Some(GraphNameRef::DefaultGraph))
+                        .next()
+                        .is_some();
+                    own && !linked
                 })
                 .collect();
-            if lonely.is_empty() {
+            if empty.is_empty() {
                 return Ok(());
             }
-            for node in lonely {
+            for node in empty {
                 self.remove_node(&node)?;
             }
         }
@@ -1008,7 +1111,7 @@ impl FamilyGraph {
         }
         // A link between the two persons (declared or inferred) shows that they are different.
         let links = self.query(&format!(
-            "SELECT DISTINCT ?p WHERE {{ {{ <{a}> ?p <{b}> }} UNION {{ <{b}> ?p <{a}> }} }}",
+            "SELECT DISTINCT ?p WHERE {{ {{ <{a}> ?p <{b}> }} UNION {{ <{b}> ?p <{a}> }} FILTER(?p NOT IN (kg:hasClassmate, kg:hasTeacher, kg:teacher)) }}",
             a = a.as_str(),
             b = b.as_str()
         ))?;
@@ -1256,6 +1359,43 @@ impl FamilyGraph {
         if !other.is_empty() {
             out += &format!("\nOTHER FAMILY LINKS\n{other}");
         }
+        // The persons that are not in the family of a student, for example a teacher.
+        let alone: Vec<String> = self
+            .people()
+            .iter()
+            .filter(|p| !known.contains(&p.id))
+            .map(|p| format!("- {}\n", person_line(p)))
+            .collect();
+        if !alone.is_empty() {
+            out += &format!("\nOTHER PEOPLE\n{}", alone.concat());
+        }
+        // The courses, with the teacher and the students.
+        let mut courses = String::new();
+        for course in self.courses() {
+            let mut parts = vec![format!("{} [course:{}]", course.name, course.id)];
+            if let Some(year) = &course.year {
+                parts.push(format!("year {year}"));
+            }
+            if let Some(i) = &course.institution {
+                parts.push(format!("institution {} [{}]", i.label, shorten(&i.iri)));
+            }
+            if let Some(l) = &course.location {
+                parts.push(format!("in {} [{}]", l.display_name(), shorten(&l.iri)));
+            }
+            if let Some(t) = &course.teacher {
+                parts.push(format!("teacher {} [person:{}]", t.display_name(), t.id));
+            }
+            let students: Vec<String> = self
+                .course_students(&course.id)?
+                .iter()
+                .map(|s| format!("{} [person:{}]", s.display_name(), s.id))
+                .collect();
+            parts.push(format!("students: {}", students.join(", ")));
+            courses += &format!("- {}\n", parts.join("; "));
+        }
+        if !courses.is_empty() {
+            out += &format!("\nCOURSES\n{courses}");
+        }
         // The regions of the birth places. They help with questions like "Who was born in Andalusia?".
         let mut places: Vec<Place> = Vec::new();
         for quad in self
@@ -1316,7 +1456,16 @@ fn person_line(person: &Person) -> String {
         Some(place) => format!("born in {} [{}]", place.display_name(), shorten(&place.iri)),
         None => "birth place unknown".to_string(),
     };
-    format!("{} [person:{}]: {}", person.display_name(), person.id, place)
+    let mut line = format!("{} [person:{}]: {}", person.display_name(), person.id, place);
+    if !person.occupations.is_empty() {
+        let jobs: Vec<String> = person
+            .occupations
+            .iter()
+            .map(|o| format!("{} [{}]", both_names(o), shorten(&o.iri)))
+            .collect();
+        line += &format!("; occupation: {}", jobs.join(", "));
+    }
+    line
 }
 
 /// A place name in English, with the Spanish name if it is different.
@@ -1812,7 +1961,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_relative_also_removes_lonely_relatives() {
+    fn removing_a_relative_keeps_the_other_relatives() {
         let g = graph();
         let ana = g.add_student("Ana").unwrap();
         let father = g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
@@ -1820,6 +1969,7 @@ mod tests {
             .unwrap();
         g.add_relative(&ana, Relation::new(Parent, Female), Some("Rosa"))
             .unwrap();
+        // Only Juan goes. Paco has a name: he stays, with no link to Ana.
         g.remove_person(&father).unwrap();
         let names: Vec<String> = g
             .relatives(&ana)
@@ -1828,7 +1978,7 @@ mod tests {
             .map(|r| r.person.display_name())
             .collect();
         assert_eq!(names, ["Rosa"]);
-        assert_eq!(g.stats().unwrap().persons, 2);
+        assert_eq!(g.stats().unwrap().persons, 3);
     }
 
     #[test]
@@ -1839,8 +1989,24 @@ mod tests {
         g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
         g.add_relative(&ana, Relation::new(ParentSibling(Side::Father), Male), Some("Tom"))
             .unwrap();
-        g.remove_person(&ana).unwrap();
+        g.remove_person_and_family(&ana).unwrap();
         assert_eq!(g.stats().unwrap().persons, 1);
+    }
+
+    #[test]
+    fn the_gender_of_a_parent_cannot_give_two_fathers() {
+        let g = graph();
+        let ana = g.add_student("Ana").unwrap();
+        g.add_relative(&ana, Relation::new(Parent, Male), Some("Juan")).unwrap();
+        let rosa = g
+            .add_relative(&ana, Relation::new(Parent, Female), Some("Rosa"))
+            .unwrap();
+        assert!(g.set_gender(&rosa, Some(Male)).is_err());
+        assert_eq!(g.person(&rosa).unwrap().gender, Some(Female));
+        g.set_gender(&rosa, None).unwrap();
+        assert_eq!(g.person(&rosa).unwrap().gender, None);
+        g.set_gender(&ana, Some(Female)).unwrap();
+        assert_eq!(g.person(&ana).unwrap().gender, Some(Female));
     }
 
     #[test]

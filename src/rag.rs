@@ -80,16 +80,25 @@ pub fn documents(graph: &FamilyGraph) -> Result<Vec<String>> {
 
     // One text for each person.
     for person in &persons {
-        let role = if person.is_student {
-            "a student"
+        let courses: Vec<String> = graph.person_courses(&person.id)?.into_iter().map(|c| c.name).collect();
+        let role = if courses.is_empty() {
+            "a person".to_string()
         } else {
-            "a relative of a student"
+            format!("a student of the course {}", courses.join(", "))
         };
         let birth = match person.birth_place {
             Some(_) => format!("{} was {}.", name(person), birth_text(graph, person)),
             None => format!("The birth place of {} is unknown.", name(person)),
         };
         let mut text = format!("{} (person:{}) is {role}. {birth}", name(person), person.id);
+        if !person.occupations.is_empty() {
+            let jobs: Vec<String> = person.occupations.iter().map(both).collect();
+            text += &format!(" Occupation: {}.", jobs.join(", "));
+        }
+        let teaches: Vec<String> = graph.taught_courses(&person.id)?.into_iter().map(|c| c.name).collect();
+        if !teaches.is_empty() {
+            text += &format!(" {} teaches the course {}.", name(person), teaches.join(", "));
+        }
         let relatives = graph.relatives(&person.id)?;
         if !relatives.is_empty() {
             let list: Vec<String> = relatives
@@ -377,7 +386,7 @@ mod tests {
         g.add_student("Leo").unwrap();
         let docs = documents(&g).unwrap();
         assert!(
-            docs[1].ends_with("is a student. The birth place of Leo is unknown."),
+            docs[1].ends_with("is a student of the course My class. The birth place of Leo is unknown."),
             "{docs:#?}"
         );
     }

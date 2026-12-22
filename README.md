@@ -5,7 +5,7 @@ All the code is in Rust.
 
 ## What the demo shows
 
-The demo has data about a class of students and their families.
+The demo has data about people: their families, their occupations, and the courses of the students.
 The data is in a Knowledge Graph in RDF.
 The graph uses [Oxigraph](https://github.com/oxigraph/oxigraph).
 
@@ -72,10 +72,12 @@ These persons are not real.
 | Page        | What you can do                                              |
 |-------------|--------------------------------------------------------------|
 | `/`         | See the status: students, persons, places, LLM.              |
-| `/students` | Add students. Write one first name on each line.             |
-| `/students/{id}` | Add relatives. Set birth places. Remove data.           |
-| `/people/{id}` | The page of a relative. Add its family, for example the father of the father. |
-| `/students/{id}/graph` | See the family graph of a student. rudof draws it. |
+| `/people`   | See all persons. Add a person with a name, a gender and a course. Filter by course. |
+| `/people/{id}` | The page of a person: gender, occupations, courses, family, birth place. Remove data. |
+| `/people/{id}/graph` | See the family graph of a person. rudof draws it.  |
+| `/courses`  | See all courses. Add a course.                               |
+| `/courses/{id}` | Course details, the teacher, the students, the CSV import. |
+| `/students` | The old list of students. It goes to `/people`.              |
 | `/chat`     | Ask questions in English or Spanish.                         |
 | `/compare`  | Ask two questions side by side. Compare the answers.         |
 | `/graph`    | Run SPARQL queries. See all the data as Turtle.              |
@@ -87,7 +89,7 @@ These persons are not real.
 All the pages are in English and in Spanish.
 The server chooses the language of each page in this order:
 
-1. The `lang` parameter in the URL, for example `/students?lang=es`.
+1. The `lang` parameter in the URL, for example `/people?lang=es`.
 2. The `lang` cookie. The language button sets it.
 3. The language preference of the browser (the `Accept-Language` header).
 4. English.
@@ -119,16 +121,85 @@ A test checks that each text in the code has a Spanish translation.
 - All family data is voluntary.
 - A student can give no family data. This is fine.
 - Each name and each birth place is optional.
-- You can remove a person at any time.
-- If you remove a student, we also remove the family of the student.
+- An occupation is optional.
+- You can remove a person at any time. "Remove only this person" keeps the relatives.
+  "Remove this person and the family data" also removes the relatives,
+  but not the relatives that are students or teachers.
+- The CSV import keeps only the first word of each name. It does not read other columns.
 - The data stays on your computer, in `data/graph.ttl`.
-- Wikidata gets only place names and place identifiers. It never gets the names of persons.
+- Wikidata gets only the words that you type in a search (places, occupations, institutions) and item identifiers.
+  It never gets the names of persons.
 - With a local LLM (Ollama), no data goes to the Internet.
 - With a cloud LLM API (OpenAI, Gemini, Anthropic), the questions and the class facts go to that API.
 
+## People and courses
+
+All persons are on the page `/people`. A person is not a student by default.
+**A person is a student if the person is enrolled in a course.**
+A rule infers the type `kg:Student` from `kg:enrolledIn`. Thus the SPARQL queries,
+the chat and the grounding still use `?p a kg:Student`.
+
+On the page of a person:
+- **Gender**: female, male, or not given. The graph refuses a change that gives a child two fathers or two mothers.
+- **Occupation** (optional): "Add an occupation (Wikidata)" opens a search with autocomplete.
+  Wikidata suggests only occupations and professions, for example "engineer" (Q81096) or "teacher" (Q37226).
+  A person can have more than one occupation. If Wikidata does not have it, keep the name as text.
+- **Courses**: enroll the person in a course, or remove the person from a course. The card also shows the courses that the person teaches.
+
+On the page `/courses`, add a course. The page of a course has:
+- **Details**: the name, the year (for example "2026-2027") and a description.
+- **Institution**: a Wikidata item (for example a university), with autocomplete. Or a name as text only.
+- **Location**: a place, as for a birth place.
+- **Teacher**: a person of the graph. Choose a person in the list, or write the name of a new person.
+  The teacher can also be a parent of a student, or a student of another course.
+- **Students**: add a person of the graph, or a new person. Remove a student from the course (the person stays).
+- **Import students from a CSV table** (see below).
+- **Remove this course**: the persons stay in the graph.
+
+Rules for courses (in `rules/family.srl`):
+- `?s kg:enrolledIn ?c` gives `?s a kg:Student`.
+- `?s kg:enrolledIn ?c . ?c kg:teacher ?t` gives `?s kg:hasTeacher ?t`.
+- Two students of the same course are classmates: `kg:hasClassmate`.
+
+Old data files have `kg:Student` and no courses. When the demo loads such a file,
+it makes the course "My class" and enrolls these students in it.
+The page `/students` (the old list) now goes to `/people`.
+"Add students" with one name on each line still works: the names go to the first course.
+
+### Import the students of a course from a CSV table
+
+1. Open the page of the course.
+2. Choose a CSV file, or paste the table in the text box. Click "Check the table".
+3. The next page shows each name. Nothing changes before you confirm.
+4. For each name, choose what to do:
+   - **A new person** (the default for a new name);
+   - **The person of the graph**: the graph already has a person with this first name.
+     Choose this only if it is the same person. Two persons can have the same first name;
+   - **Already in the course: do nothing** (the default if a person with this name is already in the course);
+   - **Do not import**.
+5. Click "Import".
+
+How the demo reads the table:
+- The separator can be a comma, a semicolon or a tab. The demo uses the one in the first line.
+- If the first line has a column "name", "first name", "nombre", "student", "alumno" (and some more),
+  the demo uses this column. Else it uses the first column, and the first line is data.
+- It keeps only the first word of each name ("Ana María" gives "Ana").
+  "García, Ana" gives "Ana". Family names and other columns, for example emails, are not read.
+- Fields in double quotes can have the separator.
+
+Example:
+
+```csv
+Apellidos;Nombre;Email
+García López;Ana María;ana@example.org
+Pérez;Luis;luis@example.org
+```
+
+This gives two names: Ana and Luis.
+
 ## The family of a relative
 
-On a student page, click a relation, for example "Father".
+On the page of a person, click a relation, for example "Father".
 The page of the father opens. It shows his family from his point of view.
 For example, the student is his "Child", and his father is "Father".
 
@@ -140,7 +211,8 @@ Rules:
 - A person has only one father and one mother. To change one, change the name.
 - A student has no gender in the data. Thus the student is a "Child" on the page of a parent.
 - The chat also knows these links. The facts text has the part "OTHER FAMILY LINKS".
-- If you remove a relative, the demo also removes relatives that have no more links.
+- If you remove a person, the relatives stay. The demo removes only the persons with no name, no data and no links
+  (for example, a father with no name that it made for a grandfather).
 
 ## A relative that is already in the graph
 
@@ -822,7 +894,14 @@ The prefix `kg:` is `http://example.org/kg#`.
 | Term             | Meaning                                    |
 |------------------|--------------------------------------------|
 | `kg:Person`      | A class for all persons.                   |
-| `kg:Student`     | A class for the students.                  |
+| `kg:Student`     | A class for the students. A rule infers it from `kg:enrolledIn`. |
+| `kg:Course`      | A class for the courses.                   |
+| `kg:enrolledIn`  | Links a person to a course.                |
+| `kg:teacher`     | Links a course to its teacher (a person).  |
+| `kg:year`        | The school year of a course, as text.      |
+| `kg:institution` | Links a course to an institution (a Wikidata item or a local node). |
+| `kg:location`    | Links a course to a place.                 |
+| `kg:occupation`  | Links a person to an occupation (a Wikidata item or a local node). |
 | `kg:name`        | The first name of a person.                |
 | `kg:gender`      | `"male"` or `"female"`.                    |
 | `kg:hasParent`   | Links a person to a father or a mother.    |
@@ -831,9 +910,10 @@ The prefix `kg:` is `http://example.org/kg#`.
 | `kg:country`     | Links a place to its country.              |
 | `kg:locatedIn`   | Links a place to a larger place (Wikidata P131, P17, P30). |
 | `kg:description` | A short text about a place.                |
-| `rdfs:label`     | The name of a place, in English and Spanish. |
+| `rdfs:label`     | The name of a place, an occupation or an institution, in English and Spanish. |
 
 We store only three family links: `hasParent`, `hasSibling` and `gender`.
+For the courses we store `enrolledIn` and `teacher`.
 We store a sibling link in one direction only. A rule adds the other direction,
 because `kg:hasSibling` is a symmetric property (in OWL: `owl:SymmetricProperty`).
 Rules infer all other relations. See "Family rules" below.
@@ -841,15 +921,25 @@ Rules infer all other relations. See "Family rules" below.
 Example in Turtle:
 
 ```turtle
-person:p1 a kg:Person, kg:Student ;
+course:c1 a kg:Course ;
+    kg:name "Knowledge Graphs" ;
+    kg:year "2026-2027" ;
+    kg:teacher person:p17 .
+
+person:p1 a kg:Person ;
     kg:name "Ana" ;
+    kg:enrolledIn course:c1 ;
     kg:bornIn wd:Q2807 ;
     kg:hasParent person:p5 .
 
 person:p5 a kg:Person ;
     kg:name "Juan" ;
     kg:gender "male" ;
+    kg:occupation wd:Q81096 ;
     kg:bornIn wd:Q8717 .
+
+wd:Q81096 a kg:Occupation ;
+    rdfs:label "engineer"@en, "ingeniero"@es .
 
 wd:Q2807 a kg:Place ;
     rdfs:label "Madrid"@en, "Madrid"@es ;
@@ -898,13 +988,15 @@ The inferred properties:
 | `kg:hasUncleOrAuntFatherSide`, `kg:hasUncleOrAuntMotherSide` | Uncles and aunts on one side. |
 | `kg:hasCousin` | The children of an uncle or an aunt. |
 | `kg:hasAncestor`, `kg:hasDescendant` | All generations. These rules are recursive. |
+| `kg:Student` (a type) | A person enrolled in a course. |
+| `kg:hasTeacher` | The teacher of a course of the student. |
+| `kg:hasClassmate` | Another student of the same course. |
 
 The page `/rules` shows the rules and the number of inferred triples for each property.
 Each property has a link that runs a SPARQL query on the Graph page.
 
 Notes:
-- The rules do not make two persons with the same parent into siblings. Thus half-siblings are not siblings by mistake.
-  Add sibling links on the page of a person.
+- Two persons with the same parent are siblings (also half siblings).
 - To change the rules, edit `rules/family.srl` and run `cargo run` again. The file is part of the program.
   A test checks that the rules compile.
 - SPARQL 1.2 RL is a draft. The syntax can change in a new version of rudof.
@@ -999,6 +1091,8 @@ cargo test
 | File                  | Content                                                |
 |-----------------------|--------------------------------------------------------|
 | `src/graph.rs`        | The family Knowledge Graph in Oxigraph.                |
+| `src/graph/courses.rs`| Courses, enrollment, teachers, occupations.            |
+| `src/roster.rs`       | Read the names of a course from a CSV table.           |
 | `src/relation.rs`     | The family relations: father, aunt, and others.        |
 | `src/rules.rs`        | The inference with the family rules (rudof_rl).        |
 | `src/sparql_log.rs`   | The log of the SPARQL queries of the system.           |
@@ -1017,6 +1111,7 @@ cargo test
 | `src/viz.rs`          | The family graph diagrams with rudof.                  |
 | `src/web/mod.rs`      | The web routes.                                        |
 | `src/web/html.rs`     | The HTML pages.                                        |
+| `src/web/people.rs`   | The pages for people, courses, the CSV import and the Wikidata pickers. |
 | `src/config.rs`       | The settings from environment variables.               |
 | `src/fakes.rs`        | Fake services for tests.                               |
 | `examples/demo.ttl`   | Fictional demo data.                                   |
@@ -1026,6 +1121,7 @@ cargo test
 
 - Add more relations, for example cousins.
 - Add other personal data, for example languages that a person speaks.
+- Import other columns of a CSV table, for example the birth place.
 - Let the LLM also write SPARQL queries for the Wikidata endpoint.
 - Check more types of facts, for example family relations.
 - Add more languages, for example Catalan or Galician.

@@ -53,5 +53,5 @@ fn we_find_students_with_grandparents_born_outside_spain() {
 #[test]
 fn new_persons_do_not_reuse_demo_identifiers() {
     let graph = demo();
-    assert_eq!(graph.add_student("Nora").unwrap(), "p17");
+    assert_eq!(graph.add_student("Nora").unwrap(), "p18");
 }

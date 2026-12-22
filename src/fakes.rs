@@ -137,6 +137,38 @@ pub const FAKE_FACTS: [(&str, &str, &str, &str); 6] = [
 
 /// A fake Wikidata that knows Madrid, Seville, Lima and their regions.
 /// It counts the calls to `place`.
+/// The occupation "engineer" (wd:Q81096).
+pub fn engineer() -> Place {
+    Place {
+        iri: format!("{WD_ENTITY}Q81096"),
+        label: "engineer".into(),
+        label_es: Some("ingeniero".into()),
+        description: Some("professional who practices engineering".into()),
+        ..Place::default()
+    }
+}
+
+/// The occupation "teacher" (wd:Q37226).
+pub fn teacher() -> Place {
+    Place {
+        iri: format!("{WD_ENTITY}Q37226"),
+        label: "teacher".into(),
+        label_es: Some("docente".into()),
+        description: Some("person who helps others to acquire knowledge".into()),
+        ..Place::default()
+    }
+}
+
+/// A fake institution. The identifier is not a real one.
+pub fn university() -> Place {
+    Place {
+        iri: format!("{WD_ENTITY}Q99999"),
+        label: "Demo University".into(),
+        label_es: Some("Universidad de Demostración".into()),
+        ..Place::default()
+    }
+}
+
 #[derive(Default)]
 pub struct FakeWikidata {
     pub place_calls: AtomicUsize,
@@ -168,6 +200,30 @@ impl PlaceService for FakeWikidata {
             .collect())
     }
 
+    async fn search_occupation(&self, text: &str, _lang: Lang) -> Result<Vec<Candidate>> {
+        let text = crate::graph::normalize(text);
+        Ok([engineer(), teacher()]
+            .into_iter()
+            .filter(|o| o.names().iter().any(|n| crate::graph::normalize(n).starts_with(&text)))
+            .map(|o| Candidate {
+                qid: o.qid().unwrap_or_default().to_string(),
+                label: o.label.clone(),
+                description: o.description.clone().unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    async fn search_item(&self, text: &str, lang: Lang) -> Result<Vec<Candidate>> {
+        if crate::graph::normalize(text).contains("univers") {
+            return Ok(vec![Candidate {
+                qid: "Q99999".into(),
+                label: university().label,
+                description: "a fake university".into(),
+            }]);
+        }
+        self.search_in(text, lang).await
+    }
+
     async fn search_property(&self, text: &str, _lang: Lang) -> Result<Vec<Candidate>> {
         let found = match crate::graph::normalize(text).as_str() {
             "country" | "pais" => Some(("P17", "country")),
@@ -192,6 +248,9 @@ impl PlaceService for FakeWikidata {
             "Q8717" => Ok(seville()),
             "Q2868" => Ok(lima()),
             "Q29" => Ok(spain()),
+            "Q81096" => Ok(engineer()),
+            "Q37226" => Ok(teacher()),
+            "Q99999" => Ok(university()),
             _ => Err(Error::new(format!("The fake Wikidata does not know {qid}."))),
         }
     }

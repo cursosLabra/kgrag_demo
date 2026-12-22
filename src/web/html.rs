@@ -111,13 +111,14 @@ pub fn page(lang: Lang, title: &str, body: &str) -> String {
         r#"<!doctype html>
 <html lang="{code}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title><style>{STYLE}</style></head>
-<body><nav><b>{brand}</b><a href="/">{home}</a><a href="/students">{students}</a><a href="/chat">{chat}</a><a href="/compare">{compare}</a><a href="/graph">{graph}</a><a href="/rules">{rules}</a><a href="/sparql">SPARQL</a>{switch}</nav>
+<body><nav><b>{brand}</b><a href="/">{home}</a><a href="/people">{people}</a><a href="/courses">{courses}</a><a href="/chat">{chat}</a><a href="/compare">{compare}</a><a href="/graph">{graph}</a><a href="/rules">{rules}</a><a href="/sparql">SPARQL</a>{switch}</nav>
 <main>{body}</main></body></html>"#,
         code = lang.code(),
         title = esc(title),
         brand = t("Family Knowledge Graph"),
         home = t("Home"),
-        students = t("Students"),
+        people = t("People"),
+        courses = t("Courses"),
         chat = t("Chat"),
         compare = t("Compare"),
         graph = t("Graph"),
@@ -152,7 +153,8 @@ pub fn home(lang: Lang, stats: &Stats, llm_name: &str, wikidata_on: bool) -> Str
 <div class="card">
 <p>{parts}</p>
 <ol>
-<li><a href="/students">{students}</a>: {students_text}</li>
+<li><a href="/people">{people}</a>: {people_text}</li>
+<li><a href="/courses">{courses}</a>: {courses_text}</li>
 <li><a href="/chat">{chat}</a>: {chat_text}</li>
 <li><a href="/compare">{compare}</a>: {compare_text}</li>
 <li><a href="/graph">{graph}</a>: {graph_text}</li>
@@ -172,9 +174,12 @@ pub fn home(lang: Lang, stats: &Stats, llm_name: &str, wikidata_on: bool) -> Str
             esc(llm_name),
             wikidata,
             h1 = t("Knowledge Graphs + LLMs"),
-            parts = t("This demo has five parts."),
+            parts = t("This demo has six parts."),
             students = t("Students"),
-            students_text = t("add the students and, if they want, their family data."),
+            people = t("People"),
+            people_text = t("add persons and, if they want, their family data and occupations."),
+            courses = t("Courses"),
+            courses_text = t("make courses and enroll students by hand or from a CSV table."),
             chat = t("Chat"),
             chat_text = t("ask questions in English or Spanish."),
             compare = t("Compare"),
@@ -195,50 +200,11 @@ pub fn home(lang: Lang, stats: &Stats, llm_name: &str, wikidata_on: bool) -> Str
     )
 }
 
-fn birth_place_text(lang: Lang, person: &Person) -> String {
+pub fn birth_place_text(lang: Lang, person: &Person) -> String {
     match &person.birth_place {
         Some(place) => esc(&place.display_name_in(lang)),
         None => format!(r#"<span class="muted">{}</span>"#, tr(lang, "not given")),
     }
-}
-
-/// The page with the list of students.
-pub fn students(lang: Lang, list: &[Person]) -> String {
-    let t = |s: &'static str| tr(lang, s);
-    let mut rows = String::new();
-    for s in list {
-        rows += &format!(
-            r#"<tr><td><a href="/students/{id}">{name}</a></td><td>{place}</td></tr>"#,
-            id = s.id,
-            name = esc(&s.display_name()),
-            place = birth_place_text(lang, s)
-        );
-    }
-    if list.is_empty() {
-        rows = format!(
-            r#"<tr><td colspan="2" class="muted">{}</td></tr>"#,
-            t("There are no students. Add some names below.")
-        );
-    }
-    page(
-        lang,
-        t("Students"),
-        &format!(
-            r#"<h1>{students}</h1>
-<div class="card scroll"><table><tr><th>{first}</th><th>{birth}</th></tr>{rows}</table></div>
-<div class="card"><h2>{add_students}</h2>
-<form method="post" action="/students">
-<p class="muted">{one_name}</p>
-<textarea name="names" rows="4" placeholder="Ana&#10;Luis"></textarea>
-<p><button>{add}</button></p></form></div>"#,
-            students = t("Students"),
-            first = t("First name"),
-            birth = t("Birth place"),
-            add_students = t("Add students"),
-            one_name = t("Write one first name on each line. Do not write family names."),
-            add = t("Add"),
-        ),
-    )
 }
 
 /// How we show a person in a list: the name and the relations to the students.
@@ -482,7 +448,7 @@ pub fn merged(lang: Lang, report: &MergeReport, people: &[PersonWithRoles]) -> S
 /// The page of a person: a student or a relative.
 /// Each relative has a link to its own page. There you can add its family,
 /// for example the father of the father.
-pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[PersonWithRoles]) -> String {
+pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[PersonWithRoles], cards: &str) -> String {
     let t = |s: &'static str| tr(lang, s);
     let back = &person.id;
     let mut rows = String::new();
@@ -529,53 +495,47 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[Per
         );
     }
     let name = esc(&person.display_name());
-    let (base, title_note, intro, remove_card) = if person.is_student {
-        (
-            "students",
-            String::new(),
-            String::new(),
-            format!(
-                r#"<div class="card"><h2>{remove}</h2>
-<form method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm_all}')">
-<input type="hidden" name="back" value=""><button class="danger">{remove_all}</button></form></div>"#,
-                id = person.id,
-                remove = t("Remove"),
-                confirm_all = t("Remove the student and all the family data?"),
-                remove_all = t("Remove this student and all the family data"),
-            ),
-        )
+    let base = if person.is_student { "students" } else { "people" };
+    let title_note = if person.is_student {
+        format!(r#" <span class="muted">({})</span>"#, t("student"))
     } else {
-        // After we remove a relative, we go to the page of the first relative.
-        let next = relatives.first().map(|r| r.person.id.as_str()).unwrap_or("");
-        (
-            "people",
-            format!(r#" <span class="muted">({})</span>"#, t("relative")),
-            format!(
-                r#"<p class="muted">{}</p>"#,
-                t("This person is a relative. The relations below are from the point of view of this person.")
-            ),
-            format!(
-                r#"<div class="card"><h2>{remove}</h2>
-<form method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm}')">
-<input type="hidden" name="back" value="{next}"><button class="danger">{remove_one}</button></form></div>"#,
-                id = person.id,
-                remove = t("Remove"),
-                confirm = t("Remove this person?"),
-                remove_one = t("Remove this person"),
-            ),
-        )
+        String::new()
     };
+    let intro = format!(
+        r#"<p class="muted">{}</p>"#,
+        t("The relations below are from the point of view of this person.")
+    );
+    // After we remove a person, we go to the page of the first relative.
+    let next = relatives.first().map(|r| r.person.id.as_str()).unwrap_or("");
+    let remove_card = format!(
+        r#"<div class="card"><h2>{remove}</h2>
+<form class="row" method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm}')">
+<input type="hidden" name="back" value="{next}"><button class="danger">{remove_one}</button></form>
+<form class="row" method="post" action="/people/{id}/delete" onsubmit="return confirm('{confirm_all}')">
+<input type="hidden" name="back" value=""><input type="hidden" name="family" value="on"><button class="danger">{remove_all}</button></form>
+<p class="muted">{remove_note}</p></div>"#,
+        id = person.id,
+        remove = t("Remove"),
+        confirm = t("Remove this person?"),
+        remove_one = t("Remove only this person"),
+        confirm_all = t("Remove this person and the family data?"),
+        remove_all = t("Remove this person and the family data"),
+        remove_note = t(
+            "The second button also removes the relatives of this person. It does not remove relatives that are students or teachers: they have their own data."
+        ),
+    );
     page(
         lang,
         &person.display_name(),
         &format!(
-            r#"<p><a href="/students">&larr; {all}</a></p>
+            r#"<p><a href="/people">&larr; {all}</a></p>
 <h1>{name}{title_note}</h1>
 {intro}
 <p><a href="/{base}/{id}/graph">{see_graph}</a></p>
 <div class="card"><p>{birth}: {place} <a href="/people/{id}/birthplace?back={id}">{change}</a></p>
 <form class="row" method="post" action="/people/{id}/name"><input type="hidden" name="back" value="{id}">
 <label>{first} <input name="name" value="{name}" size="12"></label><button class="plain">{save}</button></form></div>
+{cards}
 <div class="card"><h2>{family}</h2>
 <p class="muted">{voluntary}</p>
 <div class="scroll"><table><tr><th>{relation}</th><th>{first}</th><th>{birth}</th><th></th><th></th></tr>{rows}</table></div>
@@ -593,14 +553,14 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[Per
             same_card = same_person_card(lang, person, people),
             id = person.id,
             place = birth_place_text(lang, person),
-            all = t("All students"),
+            all = t("All people"),
             see_graph = t("See the family graph (rudof)"),
             birth = t("Birth place"),
             change = t("change"),
             first = t("First name"),
             save = t("Save"),
             family = t("Family"),
-            voluntary = t("All family data is voluntary. Add only what the student wants to share."),
+            voluntary = t("All family data is voluntary. Add only what the person wants to share."),
             relation = t("Relation"),
             navigate = t(
                 "Click a relation to open the page of that person. There you can add its family, for example the father of the father."
@@ -617,7 +577,7 @@ pub fn person(lang: Lang, person: &Person, relatives: &[Relative], people: &[Per
                 ))
                 .collect::<String>(),
             existing_note = t(
-                "Is the relative already in the graph? For example, the father of another student. Choose this person in the list. Then the graph does not have the same person two times."
+                "Is the relative already in the graph? For example, the father of another student, or a teacher. Choose this person in the list. Then the graph does not have the same person two times."
             ),
             first_optional = t("First name (optional)"),
             add = t("Add"),
@@ -1793,7 +1753,7 @@ mod tests {
     fn a_spanish_page_has_spanish_texts() {
         let html = page(Lang::Es, "x", "");
         assert!(html.contains(r#"<html lang="es">"#));
-        assert!(html.contains(r#"<a href="/students">Estudiantes</a>"#));
+        assert!(html.contains(r#"<a href="/people">Personas</a>"#));
         assert!(html.contains(r#"href="/lang/en""#));
         assert!(html.contains("<svg"));
     }

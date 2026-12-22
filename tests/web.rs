@@ -41,6 +41,18 @@ async fn post(router: &Router, uri: &str, form: &str) -> (StatusCode, String) {
     (response.status(), location.unwrap_or_default())
 }
 
+/// Send a form. Return the status and the page.
+async fn post_page(router: &Router, uri: &str, form: &str) -> (StatusCode, String) {
+    let request = Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
 #[tokio::test]
 async fn the_home_page_shows_the_status() {
     let (_, router) = app(&[]);
@@ -55,8 +67,11 @@ async fn we_add_students_and_see_them() {
     let (_, router) = app(&[]);
     let (status, location) = post(&router, "/students", "names=Ana%0ALuis").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert_eq!(location, "/students");
-    let (_, html) = get(&router, "/students").await;
+    assert_eq!(location, "/people");
+    // The old list of students goes to the list of all people.
+    let response = get_with(&router, "/students", &[]).await;
+    assert_eq!(response.headers()["location"], "/people");
+    let (_, html) = get(&router, "/people").await;
     assert!(html.contains(">Ana</a>"));
     assert!(html.contains(">Luis</a>"));
 }
@@ -65,7 +80,7 @@ async fn we_add_students_and_see_them() {
 async fn names_are_escaped() {
     let (_, router) = app(&[]);
     post(&router, "/students", "names=%3Cscript%3Ealert(1)").await;
-    let (_, html) = get(&router, "/students").await;
+    let (_, html) = get(&router, "/people").await;
     assert!(!html.contains("<script>alert"));
     assert!(html.contains("&lt;script&gt;alert(1)"));
 }
@@ -156,7 +171,7 @@ async fn the_page_of_a_relative_is_also_in_spanish() {
     let rosa = state.graph.persons_named("Rosa")[0].id.clone();
     let (_, html) = get(&router, &format!("/people/{rosa}?lang=es")).await;
     assert!(html.contains(">Hijo o hija</a>"), "{html}");
-    assert!(html.contains("Esta persona es un familiar."));
+    assert!(html.contains("Las relaciones de abajo son desde el punto de vista de esta persona."));
 }
 
 #[tokio::test]
@@ -208,7 +223,7 @@ async fn we_find_a_birth_place_in_wikidata_and_save_it() {
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    let (_, html) = get(&router, "/students").await;
+    let (_, html) = get(&router, "/people").await;
     assert!(html.contains("Madrid (Spain)"));
 }
 
@@ -230,7 +245,7 @@ async fn we_remove_a_student() {
     let (state, router) = app(&[]);
     let ana = state.graph.add_student("Ana").unwrap();
     let (_, location) = post(&router, &format!("/people/{ana}/delete"), "back=").await;
-    assert_eq!(location, "/students");
+    assert_eq!(location, "/people");
     assert!(state.graph.students().unwrap().is_empty());
 }
 
@@ -562,18 +577,18 @@ async fn text_of(response: axum::response::Response) -> String {
 #[tokio::test]
 async fn the_page_language_comes_from_the_browser() {
     let (_, router) = app(&[]);
-    let response = get_with(&router, "/students", &[("accept-language", "es-ES,es;q=0.9,en;q=0.8")]).await;
+    let response = get_with(&router, "/people", &[("accept-language", "es-ES,es;q=0.9,en;q=0.8")]).await;
     assert_eq!(response.headers()["content-language"], "es");
     assert!(response.headers()["vary"].to_str().unwrap().contains("Accept-Language"));
     let html = text_of(response).await;
     assert!(html.contains(r#"<html lang="es">"#));
-    assert!(html.contains("<h1>Estudiantes</h1>"));
+    assert!(html.contains("<h1>Personas</h1>"));
     // The button offers the other language.
     assert!(html.contains(r#"href="/lang/en""#));
 
-    let response = get_with(&router, "/students", &[]).await;
+    let response = get_with(&router, "/people", &[]).await;
     assert_eq!(response.headers()["content-language"], "en");
-    assert!(text_of(response).await.contains("<h1>Students</h1>"));
+    assert!(text_of(response).await.contains("<h1>People</h1>"));
 }
 
 #[tokio::test]
@@ -1000,7 +1015,154 @@ async fn the_rag_method_shows_the_texts_that_it_found() {
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(html.contains("Ana was born in Seville."));
     assert!(html.contains("The vector search found"));
-    assert!(html.contains("Ana (person:p1) is a student."), "{html}");
+    assert!(
+        html.contains("Ana (person:p1) is a student of the course My class."),
+        "{html}"
+    );
     let (_, html) = get(&router, "/chat").await;
     assert!(html.contains(r#"<option value="rag">"#));
+}
+
+#[tokio::test]
+async fn we_add_a_person_with_a_gender_and_a_course() {
+    let (state, router) = app(&[]);
+    let (_, location) = post(&router, "/courses", "name=Knowledge+Graphs").await;
+    assert_eq!(location, "/courses/c1");
+    let (status, location) = post(&router, "/people", "name=Eva&gender=female&course=c1").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let eva = location.trim_start_matches("/people/").to_string();
+    let person = state.graph.person(&eva).unwrap();
+    assert_eq!(person.gender, Some(kgrag_demo::relation::Gender::Female));
+    assert!(person.is_student);
+    // A person with no course is not a student.
+    post(&router, "/people", "name=Jose&gender=male&course=").await;
+    let jose = state.graph.persons_named("Jose")[0].clone();
+    assert!(!jose.is_student);
+    let (_, html) = get(&router, "/people").await;
+    assert!(html.contains(">Eva</a>") && html.contains(">Jose</a>"));
+    assert!(html.contains(r#"<a href="/courses/c1">Knowledge Graphs</a>"#));
+    // The filter shows only the people of the course.
+    let (_, html) = get(&router, "/people?course=c1").await;
+    assert!(html.contains(">Eva</a>") && !html.contains(">Jose</a>"));
+}
+
+#[tokio::test]
+async fn a_course_has_details_a_teacher_an_institution_and_a_location() {
+    let (state, router) = app(&[]);
+    let c = state.graph.add_course("KG").unwrap();
+    post(
+        &router,
+        &format!("/courses/{c}"),
+        "name=Knowledge+Graphs&year=2026-2027&description=RDF",
+    )
+    .await;
+    // A new person becomes the teacher.
+    post(&router, &format!("/courses/{c}/teacher"), "existing=&name=Jose").await;
+    // The institution comes from Wikidata (the fake one).
+    let (_, html) = get(&router, &format!("/courses/{c}/institution?q=university")).await;
+    assert!(html.contains(r#"value="Q99999""#), "{html}");
+    assert!(html.contains("/suggest/item"));
+    post(&router, &format!("/courses/{c}/institution"), "qid=Q99999").await;
+    // The location is a place, as a birth place.
+    post(&router, &format!("/courses/{c}/location"), "qid=Q2807").await;
+    let course = state.graph.course(&c).unwrap();
+    assert_eq!(course.name, "Knowledge Graphs");
+    assert_eq!(course.year.as_deref(), Some("2026-2027"));
+    assert_eq!(course.teacher.unwrap().display_name(), "Jose");
+    assert_eq!(course.institution.unwrap().label, "Demo University");
+    assert_eq!(course.location.unwrap().label, "Madrid");
+    let (_, html) = get(&router, "/courses?lang=es").await;
+    assert!(html.contains("Universidad de Demostración"), "{html}");
+    // An institution can be only text.
+    post(&router, &format!("/courses/{c}/institution"), "local=My+School").await;
+    assert!(state.graph.course(&c).unwrap().institution.unwrap().qid().is_none());
+    // Remove the course: the teacher stays.
+    post(&router, &format!("/courses/{c}/delete"), "").await;
+    assert!(state.graph.courses().is_empty());
+    assert_eq!(state.graph.persons_named("Jose").len(), 1);
+}
+
+#[tokio::test]
+async fn we_import_the_students_of_a_course_from_a_csv_table() {
+    let (state, router) = app(&[]);
+    let c = state.graph.add_course("Knowledge Graphs").unwrap();
+    let ana = state.graph.add_person(Some("Ana"), None).unwrap();
+    state.graph.enroll(&ana, &c).unwrap();
+    let luis = state.graph.add_person(Some("Luis"), None).unwrap();
+    // The page has the file input and the text area.
+    let (_, html) = get(&router, &format!("/courses/{c}")).await;
+    assert!(html.contains(r#"type="file""#) && html.contains(r#"name="csv""#));
+    // Apellidos;Nombre / García;Ana María / Pérez;Luis / Ruiz;Eva
+    let csv = "csv=Apellidos%3BNombre%0AGarc%C3%ADa%3BAna+Mar%C3%ADa%0AP%C3%A9rez%3BLuis%0ARuiz%3BEva";
+    let (status, html) = post_page(&router, &format!("/courses/{c}/import"), csv).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Nothing changed yet."));
+    assert!(html.contains("Already in the course: do nothing"));
+    assert!(html.contains("The graph has a person with this name. Is it the same person?"));
+    assert!(html.contains(&format!(r#"<option value="{luis}">"#)));
+    assert_eq!(state.graph.course(&c).unwrap().students, 1);
+    // Confirm: skip Ana, use the Luis of the graph, add Eva.
+    let form = format!("name_0=Ana&choice_0=skip&name_1=Luis&choice_1={luis}&name_2=Eva&choice_2=new");
+    let (status, location) = post(&router, &format!("/courses/{c}/import/confirm"), &form).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, format!("/courses/{c}"));
+    let names: Vec<String> = state
+        .graph
+        .course_students(&c)
+        .unwrap()
+        .iter()
+        .map(|p| p.display_name())
+        .collect();
+    assert_eq!(names, ["Ana", "Eva", "Luis"]);
+    assert_eq!(state.graph.people().len(), 3);
+}
+
+#[tokio::test]
+async fn a_person_gets_an_occupation_from_wikidata() {
+    let (state, router) = app(&[]);
+    let jose = state.graph.add_person(Some("Jose"), None).unwrap();
+    let (_, html) = get(&router, &format!("/people/{jose}")).await;
+    assert!(html.contains(&format!(r#"href="/people/{jose}/occupation""#)));
+    let (_, json) = get(&router, "/suggest/occupation?q=engin").await;
+    assert!(json.contains(r#""qid":"Q81096""#), "{json}");
+    let (_, html) = get(&router, &format!("/people/{jose}/occupation?q=engineer")).await;
+    assert!(html.contains(r#"value="Q81096""#));
+    post(&router, &format!("/people/{jose}/occupation"), "qid=Q81096").await;
+    post(&router, &format!("/people/{jose}/occupation"), "local=Beekeeper").await;
+    let (_, html) = get(&router, &format!("/people/{jose}?lang=es")).await;
+    assert!(html.contains("ingeniero"), "{html}");
+    assert!(html.contains("Beekeeper"));
+    let iri = "http%3A%2F%2Fwww.wikidata.org%2Fentity%2FQ81096";
+    post(
+        &router,
+        &format!("/people/{jose}/occupation/remove"),
+        &format!("iri={iri}"),
+    )
+    .await;
+    assert_eq!(state.graph.person(&jose).unwrap().occupations.len(), 1);
+}
+
+#[tokio::test]
+async fn a_person_can_be_enrolled_and_removed_from_a_course() {
+    let (state, router) = app(&[]);
+    let c = state.graph.add_course("Knowledge Graphs").unwrap();
+    let eva = state.graph.add_person(Some("Eva"), None).unwrap();
+    post(&router, &format!("/people/{eva}/courses"), &format!("course={c}")).await;
+    assert!(state.graph.person(&eva).unwrap().is_student);
+    post(&router, &format!("/people/{eva}/gender"), "gender=female").await;
+    assert_eq!(
+        state.graph.person(&eva).unwrap().gender,
+        Some(kgrag_demo::relation::Gender::Female)
+    );
+    post(&router, &format!("/people/{eva}/courses/{c}/remove"), "").await;
+    assert!(!state.graph.person(&eva).unwrap().is_student);
+    // A person from the course page.
+    post(
+        &router,
+        &format!("/courses/{c}/students"),
+        &format!("existing={eva}&name="),
+    )
+    .await;
+    post(&router, &format!("/courses/{c}/students"), "existing=&name=Luis").await;
+    assert_eq!(state.graph.course(&c).unwrap().students, 2);
 }
